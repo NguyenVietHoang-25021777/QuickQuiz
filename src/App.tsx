@@ -277,10 +277,14 @@ export default function App() {
     setTimeout(() => setNameSaved(false), 2000);
   };
 
+  const publicQuizzes = useMemo(
+    () => quizzes.filter((item) => item.visibility === 'public'),
+    [quizzes]
+  );
+
   const exploreQuizzes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return quizzes.filter((item) => {
-      if (item.visibility === 'private' && item.creatorId !== profile.id) return false;
+    return publicQuizzes.filter((item) => {
       if (selectedSubject !== 'Tất cả' && item.subject !== selectedSubject) return false;
       if (!q) return true;
       return (
@@ -290,11 +294,19 @@ export default function App() {
         item.creatorName.toLowerCase().includes(q)
       );
     });
-  }, [quizzes, selectedSubject, searchQuery, profile.id]);
+  }, [publicQuizzes, selectedSubject, searchQuery]);
+
+  const accessibleLibraryQuizzes = useMemo(
+    () =>
+      quizzes.filter(
+        (item) => item.visibility === 'public' || item.creatorId === profile.id
+      ),
+    [quizzes, profile.id]
+  );
 
   const libraryQuizzes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return quizzes.filter((item) => {
+    return accessibleLibraryQuizzes.filter((item) => {
       if (libraryScope === 'mine' && item.creatorId !== profile.id) return false;
       if (!q) return true;
       return (
@@ -303,7 +315,7 @@ export default function App() {
         item.description.toLowerCase().includes(q)
       );
     });
-  }, [quizzes, libraryScope, profile.id, searchQuery]);
+  }, [accessibleLibraryQuizzes, libraryScope, profile.id, searchQuery]);
 
   // ---------------- FULL-SCREEN WORKSPACE ROUTES ----------------
 
@@ -343,7 +355,7 @@ export default function App() {
 
   // ---------------- MAIN APPLICATION SHELL ----------------
 
-  const featuredQuiz = exploreQuizzes[0] ?? quizzes[0] ?? null;
+  const featuredQuiz = exploreQuizzes[0] ?? publicQuizzes[0] ?? null;
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-[#141824] flex flex-col">
@@ -544,29 +556,20 @@ export default function App() {
                     </h2>
                     <div className="mt-4 flex items-center gap-2.5">
                       {featuredQuiz ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setWorkspace({
-                                kind: 'player',
-                                quiz: featuredQuiz,
-                                session: null,
-                                playerName: profile.name,
-                              })
-                            }
-                            className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            Chơi thử bộ này
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setHostModalQuiz(featuredQuiz)}
-                            className="px-4 py-2 text-xs font-semibold rounded-lg bg-white/15 border border-white/30 text-white hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            Mở phòng thi
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWorkspace({
+                              kind: 'player',
+                              quiz: featuredQuiz,
+                              session: null,
+                              playerName: profile.name,
+                            })
+                          }
+                          className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Chơi ngay
+                        </button>
                       ) : (
                         <button
                           type="button"
@@ -592,7 +595,7 @@ export default function App() {
                     Kho bộ câu hỏi công khai
                   </h2>
                   <p className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
-                    {exploreQuizzes.length} bộ câu hỏi sẵn sàng để luyện tập hoặc tổ chức phòng thi
+                    {exploreQuizzes.length} bộ câu hỏi công khai sẵn sàng để chơi ngay
                   </p>
                 </div>
 
@@ -651,13 +654,13 @@ export default function App() {
                   <FolderPlus className="w-9 h-9 text-[#98A0B2] mx-auto" />
                   <div className="space-y-1">
                     <h3 className="text-lg font-semibold text-[#141824]">
-                      {quizzes.length === 0
-                        ? 'Hiện chưa có bộ câu hỏi nào'
+                      {publicQuizzes.length === 0
+                        ? 'Hiện chưa có bộ câu hỏi công khai nào'
                         : 'Không tìm thấy bộ câu hỏi phù hợp'}
                     </h3>
                     <p className="text-sm text-[#5A6275] max-w-md mx-auto">
-                      {quizzes.length === 0
-                        ? 'Bạn có thể nạp sẵn 4 bộ đề mẫu (Toán, Vật lý, Lịch sử, Ngữ văn) hoặc tự soạn bộ câu hỏi đầu tiên ngay bây giờ.'
+                      {publicQuizzes.length === 0
+                        ? 'Bạn có thể nạp sẵn 4 bộ đề mẫu (Toán, Vật lý, Lịch sử, Ngữ văn) hoặc tạo bộ câu hỏi công khai mới ngay bây giờ.'
                         : 'Thử đổi từ khóa tìm kiếm hoặc chọn lại danh mục Tất cả.'}
                     </p>
                   </div>
@@ -678,7 +681,7 @@ export default function App() {
                       <FileUp className="w-4 h-4 text-[#881367]" />
                       Tách từ tệp Word / PDF / Excel
                     </button>
-                    {quizzes.length === 0 && (
+                    {publicQuizzes.length === 0 && (
                       <button
                         type="button"
                         disabled={seeding}
@@ -705,7 +708,6 @@ export default function App() {
                           playerName: profile.name,
                         })
                       }
-                      onHost={(q) => setHostModalQuiz(q)}
                       onEdit={(q) => setWorkspace({ kind: 'editor', quiz: q })}
                     />
                   ))}
@@ -724,7 +726,7 @@ export default function App() {
                   Thư viện bộ câu hỏi
                 </h1>
                 <p className="text-sm text-[#5A6275] mt-1">
-                  Quản lý, chỉnh sửa, nhân bản và mở phòng thi từ tất cả bộ đề đã lưu.
+                  Quản lý, chỉnh sửa, nhân bản bộ đề và mở phòng thi cho các bộ câu hỏi ở chế độ riêng tư.
                 </p>
               </div>
 
@@ -769,7 +771,7 @@ export default function App() {
                       : 'text-[#5A6275] hover:text-[#141824]'
                   }`}
                 >
-                  Tất cả bộ đề ({quizzes.length})
+                  Tất cả bộ đề ({accessibleLibraryQuizzes.length})
                 </button>
                 <button
                   type="button"
@@ -837,7 +839,9 @@ export default function App() {
                         playerName: profile.name,
                       })
                     }
-                    onHost={(q) => setHostModalQuiz(q)}
+                    onHost={
+                      quiz.visibility === 'private' ? (q) => setHostModalQuiz(q) : undefined
+                    }
                     onEdit={(q) => setWorkspace({ kind: 'editor', quiz: q })}
                     onDuplicate={handleDuplicateQuiz}
                     onDelete={handleDeleteQuiz}

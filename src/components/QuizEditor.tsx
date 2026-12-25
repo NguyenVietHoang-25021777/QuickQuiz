@@ -1,9 +1,10 @@
-import { useState, useRef, type ChangeEvent } from 'react';
+import { useState, useRef, useEffect, type ChangeEvent, type DragEvent } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
   ArrowDown,
   Check,
+  Clipboard,
   Copy,
   Download,
   FileUp,
@@ -217,7 +218,9 @@ export function QuizEditor({
   }));
   const [activeIndex, setActiveIndex] = useState(0);
   const [typePickerMode, setTypePickerMode] = useState<'add' | 'switch' | null>(null);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsModalMode, setSettingsModalMode] = useState<'settings' | 'confirm-save' | null>(
+    null
+  );
   const [showFileImportModal, setShowFileImportModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
@@ -227,9 +230,14 @@ export function QuizEditor({
   );
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [showImageInput, setShowImageInput] = useState(false);
+  const [isImageDragging, setIsImageDragging] = useState(false);
+  const [imageNotice, setImageNotice] = useState<{ type: 'success' | 'info'; text: string } | null>(
+    null
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const imageNoticeTimerRef = useRef<number | null>(null);
 
   const activeQuestion = quiz.questions[activeIndex] ?? quiz.questions[0];
 
@@ -447,33 +455,147 @@ export function QuizEditor({
     });
   };
 
-  const handleImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const showTemporaryImageNotice = (type: 'success' | 'info', text: string) => {
+    setImageNotice({ type, text });
+    if (imageNoticeTimerRef.current) {
+      window.clearTimeout(imageNoticeTimerRef.current);
+    }
+    imageNoticeTimerRef.current = window.setTimeout(() => {
+      setImageNotice(null);
+    }, 3200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (imageNoticeTimerRef.current) {
+        window.clearTimeout(imageNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const applyImageBlobToQuestion = (blob: Blob, targetQuestionId: string, noticeText: string) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
         const maxWidth = 900;
-        const scale = Math.min(1, maxWidth / img.width);
+        const scale = Math.min(1, maxWidth / Math.max(1, img.width));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.78);
-        updateQuestion((q) => ({ ...q, imageUrl: compressed }));
+        const compressed = canvas.toDataURL('image/jpeg', 0.8);
+        setQuiz((prev) => ({
+          ...prev,
+          questions: prev.questions.map((q) =>
+            q.id === targetQuestionId ? { ...q, imageUrl: compressed } : q
+          ),
+        }));
         setShowImageInput(false);
+        showTemporaryImageNotice('success', noticeText);
       };
       img.src = String(reader.result);
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
+  };
+
+  const handleImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeQuestion) return;
+    applyImageBlobToQuestion(file, activeQuestion.id, 'Đã tải ảnh minh họa.');
     e.target.value = '';
   };
 
-  const validateQuiz = (): string | null => {
-    if (!quiz.title.trim()) return 'Vui lòng nhập tên bộ câu hỏi trước khi lưu.';
+  const handleImageDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsImageDragging(false);
+    if (!activeQuestion) return;
+    const droppedFile = Array.from(e.dataTransfer.files).find((f) =>
+      f.type.startsWith('image/')
+    );
+    if (droppedFile) {
+      applyImageBlobToQuestion(droppedFile, activeQuestion.id, 'Đã thêm ảnh từ thao tác kéo thả.');
+    }
+  };
+
+  const handlePasteFromClipboardButton = async () => {
+    if (!activeQuestion) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      showTemporaryImageNotice(
+        'info',
+        'Hãy nhấn trực tiếp Ctrl+V (hoặc Cmd+V) trên bàn phím để dán ảnh.'
+      );
+      return;
+    }
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((t) => t.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          applyImageBlobToQuestion(blob, activeQuestion.id, 'Đã dán ảnh từ bảng nhớ tạm.');
+          return;
+        }
+      }
+      showTemporaryImageNotice(
+        'info',
+        'Bảng nhớ tạm chưa có hình ảnh. Hãy sao chép ảnh rồi nhấn Ctrl+V.'
+      );
+    } catch {
+      showTemporaryImageNotice(
+        'info',
+        'Hãy nhấn trực tiếp Ctrl+V (hoặc Cmd+V) trên bàn phím để dán ảnh.'
+      );
+    }
+  };
+
+  // Global Ctrl+V / Cmd+V listener for pasting images directly into the active question
+  useEffect(() => {
+    if (typePickerMode || settingsModalMode || showFileImportModal || !activeQuestion) return;
+
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      const clipboardData = e.clipboardData;
+      if (!clipboardData) return;
+
+      let imageFile: File | null = null;
+      if (clipboardData.items) {
+        for (let i = 0; i < clipboardData.items.length; i++) {
+          const item = clipboardData.items[i];
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            imageFile = item.getAsFile();
+            if (imageFile) break;
+          }
+        }
+      }
+      if (!imageFile && clipboardData.files) {
+        for (let i = 0; i < clipboardData.files.length; i++) {
+          const file = clipboardData.files[i];
+          if (file.type.startsWith('image/')) {
+            imageFile = file;
+            break;
+          }
+        }
+      }
+
+      if (!imageFile) return;
+
+      e.preventDefault();
+      applyImageBlobToQuestion(
+        imageFile,
+        activeQuestion.id,
+        'Đã dán ảnh minh họa bằng Ctrl+V.'
+      );
+    };
+
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, [activeQuestion, typePickerMode, settingsModalMode, showFileImportModal]);
+
+  const validateQuestionsOnly = (): string | null => {
     for (let i = 0; i < quiz.questions.length; i++) {
       const err = getQuestionValidationError(quiz.questions[i], i);
       if (err) {
@@ -482,6 +604,22 @@ export function QuizEditor({
       }
     }
     return null;
+  };
+
+  const validateQuiz = (): string | null => {
+    if (!quiz.title.trim()) return 'Vui lòng nhập tên bộ câu hỏi trước khi lưu.';
+    return validateQuestionsOnly();
+  };
+
+  const handleRequestSave = () => {
+    const questionErr = validateQuestionsOnly();
+    if (questionErr) {
+      setSaveNotice({ type: 'error', text: questionErr });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setSaveNotice(null);
+    setSettingsModalMode('confirm-save');
   };
 
   const handleSaveToFirebase = async () => {
@@ -543,12 +681,16 @@ export function QuizEditor({
         second: '2-digit',
       }).format(new Date());
       setLastSavedAt(timeLabel);
+      setSettingsModalMode(null);
       setSaveNotice({
         type: 'success',
-        text: `Đã lưu bộ câu hỏi thành công lúc ${timeLabel}.`,
+        text: `Đã lưu bộ câu hỏi (${
+          saved.visibility === 'private' ? 'Riêng tư trong Thư viện' : 'Công khai trong Khám phá'
+        }) thành công lúc ${timeLabel}.`,
       });
     } catch (err) {
       const normalized = normalizeFirebaseError(err);
+      setSettingsModalMode(null);
       setSaveFirebaseError(normalized);
       setSaveNotice({ type: 'error', text: normalized.message });
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -587,7 +729,7 @@ export function QuizEditor({
           questions: parsed.questions as QuizQuestion[],
         }));
         setActiveIndex(0);
-        setShowSettingsModal(false);
+        setSettingsModalMode(null);
         setSaveNotice({ type: 'success', text: 'Đã nhập bộ câu hỏi từ tệp JSON.' });
       } catch {
         setSaveNotice({ type: 'error', text: 'Không thể đọc tệp JSON này.' });
@@ -627,7 +769,7 @@ export function QuizEditor({
               />
               <button
                 type="button"
-                onClick={() => setShowSettingsModal(true)}
+                onClick={() => setSettingsModalMode('settings')}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5A6275] hover:text-[#141824] hover:bg-[#F3F5F8] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -670,7 +812,7 @@ export function QuizEditor({
             <button
               type="button"
               disabled={saving}
-              onClick={handleSaveToFirebase}
+              onClick={handleRequestSave}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
@@ -849,6 +991,9 @@ export function QuizEditor({
                   onChange={handleImageUpload}
                   className="hidden"
                 />
+                <span className="hidden sm:inline text-[11px] text-[#7A8294] mr-1">
+                  Hỗ trợ Ctrl+V dán ảnh
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowImageInput((v) => !v)}
@@ -860,16 +1005,80 @@ export function QuizEditor({
               </div>
             </div>
 
+            {imageNotice && (
+              <div
+                className={`mb-3 px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 ${
+                  imageNotice.type === 'success'
+                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    : 'bg-[#F7F8FA] border border-[#E4E7EE] text-[#454D5E]'
+                }`}
+              >
+                <span>{imageNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setImageNotice(null)}
+                  className="p-0.5 text-current opacity-60 hover:opacity-100 cursor-pointer"
+                  aria-label="Đóng thông báo ảnh"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {showImageInput && (
-              <div className="mb-4 p-3.5 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <input
-                  type="url"
-                  value={imageUrlInput}
-                  onChange={(e) => setImageUrlInput(e.target.value)}
-                  placeholder="Dán đường dẫn ảnh (https://...) hoặc tải tệp từ máy"
-                  className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#D7DCE5] bg-white focus:outline-none focus:border-[#881367]"
-                />
-                <div className="flex items-center gap-2">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsImageDragging(true);
+                }}
+                onDragLeave={() => setIsImageDragging(false)}
+                onDrop={handleImageDrop}
+                className={`mb-4 p-3.5 rounded-lg border-2 border-dashed transition-colors space-y-2.5 ${
+                  isImageDragging
+                    ? 'bg-[#FDF5FA] border-[#881367]'
+                    : 'bg-[#F7F8FA] border-[#D7DCE5]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#454D5E]">
+                  <span>
+                    Nhấn <kbd className="px-1.5 py-0.5 rounded bg-white border border-[#D7DCE5] font-mono text-[11px] font-semibold text-[#141824]">Ctrl+V</kbd> để dán ảnh trực tiếp, kéo thả ảnh vào đây hoặc chọn từ máy
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePasteFromClipboardButton}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#881367]/30 bg-[#FDF5FA] text-[#881367] hover:bg-[#F9E6F3] whitespace-nowrap cursor-pointer"
+                    >
+                      <Clipboard className="w-3.5 h-3.5" />
+                      Dán ảnh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#ECEFF4] whitespace-nowrap cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Tải ảnh
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="url"
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && imageUrlInput.trim()) {
+                        e.preventDefault();
+                        updateQuestion((q) => ({ ...q, imageUrl: imageUrlInput.trim() }));
+                        setImageUrlInput('');
+                        setShowImageInput(false);
+                        showTemporaryImageNotice('success', 'Đã chèn ảnh từ đường dẫn.');
+                      }
+                    }}
+                    placeholder="Hoặc dán đường dẫn ảnh (https://...) rồi nhấn Enter"
+                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#D7DCE5] bg-white focus:outline-none focus:border-[#881367]"
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -877,18 +1086,11 @@ export function QuizEditor({
                       updateQuestion((q) => ({ ...q, imageUrl: imageUrlInput.trim() }));
                       setImageUrlInput('');
                       setShowImageInput(false);
+                      showTemporaryImageNotice('success', 'Đã chèn ảnh từ đường dẫn.');
                     }}
                     className="px-3 py-2 text-xs font-semibold rounded-lg bg-[#141824] text-white hover:bg-[#23293A] whitespace-nowrap cursor-pointer"
                   >
                     Chèn URL
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#ECEFF4] whitespace-nowrap cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Tải ảnh
                   </button>
                 </div>
               </div>
@@ -1225,27 +1427,48 @@ export function QuizEditor({
         </aside>
       </div>
 
-      {/* Quiz Settings Modal */}
-      {showSettingsModal && (
+      {/* Quiz Settings / Final Save Review Modal */}
+      {settingsModalMode && (
         <div
           className="fixed inset-0 z-50 bg-[#141824]/50 flex items-center justify-center p-4"
-          onClick={() => setShowSettingsModal(false)}
+          onClick={() => {
+            if (!saving) setSettingsModalMode(null);
+          }}
         >
           <div
             className="bg-white rounded-xl border border-[#E4E7EE] max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-[#ECEFF4]">
-              <h2 className="text-lg font-bold text-[#141824]">Thiết lập bộ câu hỏi</h2>
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#ECEFF4]">
+              <div>
+                <h2 className="text-lg font-bold text-[#141824]">
+                  {settingsModalMode === 'confirm-save'
+                    ? 'Kiểm tra thiết lập trước khi lưu'
+                    : 'Thiết lập bộ câu hỏi'}
+                </h2>
+                {settingsModalMode === 'confirm-save' && (
+                  <p className="text-xs text-[#5A6275] mt-1">
+                    Chỉnh sửa lần cuối tên bộ đề, môn học, chế độ hiển thị và ảnh bìa rồi bấm xác nhận để lưu.
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setShowSettingsModal(false)}
-                className="p-1.5 rounded-lg text-[#5A6275] hover:bg-[#F3F5F8] cursor-pointer"
+                disabled={saving}
+                onClick={() => setSettingsModalMode(null)}
+                className="p-1.5 rounded-lg text-[#5A6275] hover:bg-[#F3F5F8] disabled:opacity-50 cursor-pointer"
                 aria-label="Đóng thiết lập"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {settingsModalMode === 'confirm-save' && saveNotice?.type === 'error' && (
+              <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveNotice.text}</span>
+              </div>
+            )}
 
             <div className="space-y-4">
               <div>
@@ -1336,6 +1559,11 @@ export function QuizEditor({
                     </button>
                   ))}
                 </div>
+                <p className="text-[11px] text-[#5A6275] mt-1.5 leading-relaxed">
+                  {quiz.visibility === 'public'
+                    ? 'Hiển thị tại mục Khám phá để mọi người có thể vào chơi ngay.'
+                    : 'Chỉ lưu trong Thư viện của bạn, không hiện ở Khám phá và có nút Mở phòng thi bằng mã 6 chữ số.'}
+                </p>
               </div>
 
               <div>
@@ -1369,14 +1597,38 @@ export function QuizEditor({
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#ECEFF4] flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                className="px-5 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] cursor-pointer"
-              >
-                Áp dụng thiết lập
-              </button>
+            <div className="pt-4 border-t border-[#ECEFF4] flex items-center justify-end gap-2.5">
+              {settingsModalMode === 'confirm-save' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setSettingsModalMode(null)}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#454D5E] hover:bg-[#F3F5F8] disabled:opacity-50 cursor-pointer"
+                  >
+                    Quay lại chỉnh sửa
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      await handleSaveToFirebase();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {saving ? 'Đang lưu...' : 'Xác nhận & Lưu bộ câu hỏi'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSettingsModalMode(null)}
+                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] cursor-pointer"
+                >
+                  Áp dụng thiết lập
+                </button>
+              )}
             </div>
           </div>
         </div>

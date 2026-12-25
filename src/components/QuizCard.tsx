@@ -7,7 +7,7 @@ interface QuizCardProps {
   quiz: Quiz;
   showManageActions?: boolean;
   onPlay: (quiz: Quiz) => void;
-  onHost: (quiz: Quiz) => void;
+  onHost?: (quiz: Quiz) => void;
   onEdit: (quiz: Quiz) => void;
   onDuplicate?: (quiz: Quiz) => void;
   onDelete?: (quiz: Quiz) => void;
@@ -42,6 +42,20 @@ export function QuizCard({
           <span>{quiz.questions.length} câu hỏi</span>
           <span aria-hidden="true">·</span>
           <span>{quiz.playCount} lượt chơi</span>
+          {showManageActions && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  quiz.visibility === 'private'
+                    ? 'font-semibold text-amber-700'
+                    : 'font-medium text-emerald-700'
+                }
+              >
+                {quiz.visibility === 'private' ? 'Riêng tư' : 'Công khai'}
+              </span>
+            </>
+          )}
         </div>
 
         <h3 className="text-base font-semibold text-[#141824] leading-snug line-clamp-2 mb-1.5">
@@ -68,14 +82,16 @@ export function QuizCard({
             Chơi ngay
           </button>
 
-          <button
-            type="button"
-            onClick={() => onHost(quiz)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#F3F5F8] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Radio className="w-3.5 h-3.5 text-[#881367]" />
-            Mở phòng
-          </button>
+          {onHost && (
+            <button
+              type="button"
+              onClick={() => onHost(quiz)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#F3F5F8] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Radio className="w-3.5 h-3.5 text-[#881367]" />
+              Mở phòng
+            </button>
+          )}
 
           <button
             type="button"
