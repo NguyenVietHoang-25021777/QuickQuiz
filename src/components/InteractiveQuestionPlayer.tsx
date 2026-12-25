@@ -2,14 +2,19 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
   CheckCircle2,
   GripVertical,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
 import {
+  OPTION_THEMES,
+  evaluatePassageSubQuestion,
+  getEffectivePassageSubQuestions,
   normalizeAnswerText,
   type InteractiveAnswerPayload,
+  type PassageSubAnswer,
   type QuizQuestion,
 } from '../types/quiz';
 
@@ -67,6 +72,9 @@ export function InteractiveQuestionPlayer({
 }: InteractiveQuestionPlayerProps) {
   // Open ended
   const [openText, setOpenText] = useState('');
+
+  // Passage (multiple sub-questions)
+  const [passageAnswers, setPassageAnswers] = useState<Record<string, PassageSubAnswer>>({});
 
   // Fill table
   const [tableAnswers, setTableAnswers] = useState<Record<string, string>>({});
@@ -126,6 +134,233 @@ export function InteractiveQuestionPlayer({
       .filter((s) => s.trim().length > 0);
     return deterministicShuffle(items, `${question.id}_cat`);
   }, [question.id, question.type, question.categories]);
+
+  // ---------------- 0. PASSAGE (1 reading passage + multiple sub-questions underneath) ----------------
+  if (question.type === 'passage') {
+    const subs = getEffectivePassageSubQuestions(question);
+
+    const setSubSelection = (subId: string, optionId: string, isMulti: boolean) => {
+      if (disabled) return;
+      setPassageAnswers((prev) => {
+        const cur = prev[subId]?.selectedOptionIds ?? [];
+        const nextIds = isMulti
+          ? cur.includes(optionId)
+            ? cur.filter((id) => id !== optionId)
+            : [...cur, optionId]
+          : [optionId];
+        return {
+          ...prev,
+          [subId]: { ...prev[subId], selectedOptionIds: nextIds },
+        };
+      });
+    };
+
+    const setSubText = (subId: string, text: string) => {
+      if (disabled) return;
+      setPassageAnswers((prev) => ({
+        ...prev,
+        [subId]: { ...prev[subId], textAnswer: text },
+      }));
+    };
+
+    const answeredCount = subs.filter((sub) => {
+      const a = passageAnswers[sub.id];
+      if (!a) return false;
+      if (sub.type === 'fill_blank') return Boolean(a.textAnswer?.trim());
+      return (a.selectedOptionIds?.length ?? 0) > 0;
+    }).length;
+
+    const allAnswered = subs.length > 0 && answeredCount === subs.length;
+
+    return (
+      <div className="space-y-5">
+        {/* Shared Reading Passage */}
+        {question.passageText && (
+          <div className="bg-[#161D2F] border border-white/15 rounded-xl p-5 sm:p-6 space-y-2.5 text-left">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <BookOpen className="w-4 h-4 text-[#E879C4]" />
+                Đoạn văn đề bài
+              </div>
+              <span className="text-xs text-slate-400 tabular-nums">
+                {subs.length} câu hỏi bên dưới
+              </span>
+            </div>
+            <div className="max-h-72 overflow-y-auto text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-line pr-2">
+              {question.passageText}
+            </div>
+          </div>
+        )}
+
+        {/* Multiple Sub-Questions Underneath */}
+        <div className="space-y-4">
+          {subs.map((sub, sIdx) => {
+            const subAns = passageAnswers[sub.id];
+            const subIsCorrect = disabled ? evaluatePassageSubQuestion(sub, subAns) : false;
+            const selectedIds = subAns?.selectedOptionIds ?? [];
+
+            return (
+              <div
+                key={sub.id}
+                className={`rounded-xl border p-5 space-y-3.5 text-left transition-colors ${
+                  disabled
+                    ? subIsCorrect
+                      ? 'bg-emerald-950/35 border-emerald-500/50'
+                      : 'bg-rose-950/35 border-rose-500/50'
+                    : 'bg-[#1A2236] border-white/12'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs text-slate-400 tabular-nums">
+                      Câu nhỏ {sIdx + 1}/{subs.length} ·{' '}
+                      {sub.type === 'multi_select'
+                        ? 'Chọn nhiều đáp án'
+                        : sub.type === 'true_false'
+                          ? 'Đúng / Sai'
+                          : sub.type === 'fill_blank'
+                            ? 'Điền vào chỗ trống'
+                            : 'Chọn 1 đáp án'}
+                    </div>
+                    <h3 className="text-base font-semibold text-white leading-snug">
+                      {sub.prompt}
+                    </h3>
+                  </div>
+
+                  {disabled && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                        subIsCorrect ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {subIsCorrect ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          Đúng
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="w-4 h-4" />
+                          Chưa đúng
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+
+                {sub.type === 'fill_blank' ? (
+                  <div className="space-y-1.5">
+                    <input
+                      type="text"
+                      disabled={disabled}
+                      value={subAns?.textAnswer ?? ''}
+                      onChange={(e) => setSubText(sub.id, e.target.value)}
+                      placeholder="Nhập câu trả lời cho câu nhỏ này..."
+                      className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-[#111622] border border-white/20 text-white placeholder:text-slate-400 focus:border-[#E879C4] focus:outline-none disabled:opacity-75"
+                    />
+                    {disabled && !subIsCorrect && (
+                      <p className="text-xs text-emerald-300">
+                        Đáp án đúng: {sub.acceptedAnswers.join(' / ')}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {sub.options.map((opt, oIdx) => {
+                      const theme = OPTION_THEMES[oIdx % OPTION_THEMES.length];
+                      const isSelected = selectedIds.includes(opt.id);
+
+                      let btnStyle =
+                        'bg-[#111622] border-white/15 text-slate-100 hover:border-white/40';
+                      if (disabled) {
+                        if (opt.isCorrect) {
+                          btnStyle =
+                            'bg-emerald-800/80 border-emerald-400 text-white ring-1 ring-emerald-400';
+                        } else if (isSelected && !opt.isCorrect) {
+                          btnStyle = 'bg-rose-900/80 border-rose-400 text-white';
+                        } else {
+                          btnStyle = 'bg-[#111622]/60 border-white/10 text-slate-400 opacity-60';
+                        }
+                      } else if (isSelected) {
+                        btnStyle = `${theme.bg} border-white text-white ring-2 ring-white/80`;
+                      }
+
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() =>
+                            setSubSelection(sub.id, opt.id, sub.type === 'multi_select')
+                          }
+                          className={`rounded-lg border px-3.5 py-3 text-left text-sm flex items-center gap-3 transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
+                        >
+                          <span
+                            className={`w-7 h-7 rounded-md text-xs font-mono font-semibold flex items-center justify-center shrink-0 ${
+                              isSelected || (disabled && opt.isCorrect)
+                                ? 'bg-black/25 text-white'
+                                : `${theme.bg} text-white`
+                            }`}
+                          >
+                            {theme.key}
+                          </span>
+                          <span className="flex-1 leading-snug">{opt.text}</span>
+                          {disabled && opt.isCorrect && (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
+                          )}
+                          {disabled && isSelected && !opt.isCorrect && (
+                            <XCircle className="w-4 h-4 text-rose-200 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {disabled && sub.explanation && (
+                  <p className="text-xs text-slate-300 leading-relaxed pt-1">
+                    Giải thích: {sub.explanation}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Submit Bar */}
+        {!disabled && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <span className="text-xs text-slate-300 tabular-nums">
+              Đã trả lời {answeredCount}/{subs.length} câu hỏi nhỏ
+            </span>
+            <button
+              type="button"
+              disabled={!allAnswered}
+              onClick={() => {
+                const summary = subs
+                  .map((sub, idx) => {
+                    const a = passageAnswers[sub.id];
+                    if (sub.type === 'fill_blank') {
+                      return `(${idx + 1}) ${a?.textAnswer?.trim() || '—'}`;
+                    }
+                    const chosenTexts = sub.options
+                      .filter((o) => a?.selectedOptionIds?.includes(o.id))
+                      .map((o) => o.text)
+                      .join(', ');
+                    return `(${idx + 1}) ${chosenTexts || '—'}`;
+                  })
+                  .join(' · ');
+                onSubmit({ passageAnswers }, summary);
+              }}
+              className="px-6 py-3 text-sm font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#A11A7B] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Xác nhận {subs.length} câu trả lời
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // ---------------- 1. OPEN ENDED ----------------
   if (question.type === 'open_ended') {

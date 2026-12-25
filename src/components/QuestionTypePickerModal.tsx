@@ -144,14 +144,22 @@ function MiniQuestionPreview({ type }: { type: QuestionType }) {
       return (
         <div className="grid grid-cols-2 gap-2 text-[11px]">
           <div className="p-2.5 rounded-md bg-white border border-[#E4E7EE] text-[#454D5E] leading-relaxed">
-            “Đoạn ngữ liệu đọc hiểu nằm cố định ở khung trái để học sinh dễ đối chiếu…”
+            <div className="text-[10px] font-semibold text-[#881367] mb-1">Đoạn văn đề bài</div>
+            “Năng lượng mặt trời là nguồn tái tạo sạch và giảm phát thải khí nhà kính…”
           </div>
           <div className="space-y-1.5">
-            <div className="font-semibold text-[#141824]">Ý chính của đoạn văn?</div>
-            <div className="px-2 py-1 rounded bg-emerald-50 border border-emerald-400 text-emerald-900">
-              A. Phương án đúng
+            <div className="p-1.5 rounded bg-white border border-[#E4E7EE] space-y-1">
+              <div className="font-semibold text-[#141824]">Câu 1: Ưu điểm nổi bật?</div>
+              <div className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-400 text-emerald-900">
+                A. Tái tạo & sạch
+              </div>
             </div>
-            <div className="px-2 py-1 rounded bg-white border border-[#E4E7EE]">B. Phương án khác</div>
+            <div className="p-1.5 rounded bg-white border border-[#E4E7EE] space-y-1">
+              <div className="font-semibold text-[#141824]">Câu 2: Đúng hay sai?</div>
+              <div className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-400 text-emerald-900">
+                B. Sai
+              </div>
+            </div>
           </div>
         </div>
       );

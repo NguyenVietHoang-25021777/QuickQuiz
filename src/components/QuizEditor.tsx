@@ -27,6 +27,7 @@ import {
   QUIZ_SUBJECTS,
   TIME_LIMIT_OPTIONS,
   createEmptyQuestion,
+  getEffectivePassageSubQuestions,
   isNonGradableType,
   isOptionChoiceType,
   type CoverKey,
@@ -144,9 +145,32 @@ function getQuestionValidationError(q: QuizQuestion, index: number): string | nu
 
     case 'passage': {
       if (!q.passageText?.trim()) {
-        return `Câu ${index + 1} chưa nhập nội dung đoạn văn đọc hiểu.`;
+        return `Câu ${index + 1} chưa nhập nội dung đoạn văn đề bài.`;
       }
-      break;
+      const subs = getEffectivePassageSubQuestions(q);
+      if (subs.length === 0) {
+        return `Câu ${index + 1} (Đoạn văn) cần ít nhất 1 câu hỏi liên quan bên dưới.`;
+      }
+      for (let sIdx = 0; sIdx < subs.length; sIdx++) {
+        const sub = subs[sIdx];
+        if (!sub.prompt.trim()) {
+          return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} chưa nhập nội dung câu hỏi.`;
+        }
+        if (sub.type === 'fill_blank') {
+          if (!sub.acceptedAnswers.some((a) => a.trim().length > 0)) {
+            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần ít nhất 1 đáp án điền chỗ trống.`;
+          }
+        } else {
+          const filledSub = sub.options.filter((o) => o.text.trim().length > 0);
+          if (filledSub.length < 2) {
+            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần ít nhất 2 phương án có nội dung.`;
+          }
+          if (!sub.options.some((o) => o.isCorrect && o.text.trim().length > 0)) {
+            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần đánh dấu ít nhất 1 đáp án đúng.`;
+          }
+        }
+      }
+      return null;
     }
 
     case 'interactive_video': {
@@ -238,6 +262,18 @@ export function QuizEditor({
         id: `${newId}_opt_${oIdx + 1}`,
       })),
       acceptedAnswers: [...src.acceptedAnswers],
+      passageQuestions: src.passageQuestions?.map((sub, pIdx) => {
+        const subId = `${newId}_pq${pIdx + 1}`;
+        return {
+          ...sub,
+          id: subId,
+          options: sub.options.map((opt, oIdx) => ({
+            ...opt,
+            id: `${subId}_opt_${oIdx + 1}`,
+          })),
+          acceptedAnswers: [...sub.acceptedAnswers],
+        };
+      }),
       tableConfig: src.tableConfig
         ? {
             headers: [...src.tableConfig.headers],
@@ -479,6 +515,24 @@ export function QuizEditor({
             q.type === 'fill_blank'
               ? q.acceptedAnswers.map((a) => a.trim()).filter(Boolean)
               : [],
+          passageQuestions:
+            q.type === 'passage'
+              ? getEffectivePassageSubQuestions(q).map((sub) => ({
+                  ...sub,
+                  prompt: sub.prompt.trim(),
+                  explanation: (sub.explanation ?? '').trim(),
+                  options:
+                    sub.type === 'fill_blank'
+                      ? []
+                      : sub.options
+                          .filter((o) => o.text.trim().length > 0)
+                          .map((o) => ({ ...o, text: o.text.trim() })),
+                  acceptedAnswers:
+                    sub.type === 'fill_blank'
+                      ? sub.acceptedAnswers.map((a) => a.trim()).filter(Boolean)
+                      : [],
+                }))
+              : q.passageQuestions,
         })),
       };
       const saved = await onSave(cleanedQuiz);
@@ -862,8 +916,12 @@ export function QuizEditor({
             <textarea
               value={activeQuestion.prompt}
               onChange={(e) => updateQuestion((q) => ({ ...q, prompt: e.target.value }))}
-              rows={3}
-              placeholder="Nhập nội dung câu hỏi của bạn tại đây..."
+              rows={activeQuestion.type === 'passage' ? 2 : 3}
+              placeholder={
+                activeQuestion.type === 'passage'
+                  ? 'Nhập tiêu đề / yêu cầu chung cho bài đọc (ví dụ: Đọc đoạn văn sau và trả lời các câu hỏi bên dưới)...'
+                  : 'Nhập nội dung câu hỏi của bạn tại đây...'
+              }
               className="w-full text-lg font-medium text-[#141824] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none p-4 resize-y leading-relaxed"
             />
           </section>
@@ -1095,6 +1153,9 @@ export function QuizEditor({
                 );
               })}
             </div>
+            <p className="text-[11px] text-[#5A6275] mt-2 leading-relaxed">
+              Mốc quy đổi điểm theo tốc độ — trả lời càng nhanh điểm càng cao; quá giờ vẫn trả lời được với điểm thấp hơn.
+            </p>
           </div>
 
           <div className="pt-5 border-t border-[#ECEFF4]">

@@ -9,13 +9,14 @@ import {
   X,
   XCircle,
   MessageSquare,
-  BookOpen,
 } from 'lucide-react';
 import {
   OPTION_THEMES,
   QUESTION_TYPE_META,
+  calculateSpeedScore,
   evaluateInteractiveAnswer,
   extractYouTubeEmbedUrl,
+  getEffectivePassageSubQuestions,
   isNonGradableType,
   isOptionChoiceType,
   type GameSession,
@@ -71,6 +72,21 @@ function formatCorrectAnswerText(q: QuizQuestion): string {
     }
     case 'open_ended':
       return q.sampleAnswer?.trim() || 'Câu hỏi mở tự luận';
+    case 'passage': {
+      const subs = getEffectivePassageSubQuestions(q);
+      return subs
+        .map((sub, idx) => {
+          const ansText =
+            sub.type === 'fill_blank'
+              ? sub.acceptedAnswers.join(' / ')
+              : sub.options
+                  .filter((o) => o.isCorrect)
+                  .map((o) => o.text)
+                  .join(', ');
+          return `(${idx + 1}) ${ansText}`;
+        })
+        .join(' · ');
+    }
     default:
       return q.options
         .filter((o) => o.isCorrect)
@@ -118,12 +134,15 @@ export function QuizPlayer({
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [textAnswer, setTextAnswer] = useState('');
-  const [timeLeft, setTimeLeft] = useState(() => orderedQuestions[0]?.timeLimit ?? 30);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [submittedState, setSubmittedState] = useState<{
     isCorrect: boolean;
     isPoll: boolean;
     pointsEarned: number;
-    timedOut: boolean;
+    speedPoints: number;
+    streakBonus: number;
+    isOvertime: boolean;
+    elapsedSec: number;
   } | null>(null);
 
   const [score, setScore] = useState(0);
@@ -164,27 +183,18 @@ export function QuizPlayer({
   // Reset timer when advancing question
   useEffect(() => {
     if (finished || !currentQuestion) return;
-    setTimeLeft(currentQuestion.timeLimit);
+    setElapsedSec(0);
     questionStartRef.current = Date.now();
   }, [currentIdx, finished, currentQuestion]);
 
-  // Countdown tick
+  // Continuous elapsed timer (never auto-skips when time runs out; time only scales points)
   useEffect(() => {
     if (finished || submittedState || !currentQuestion) return;
-    if (timeLeft <= 0) {
-      handleSubmitPayload(
-        { selectedOptionIds: selectedIds, textAnswer },
-        true,
-        '(Hết thời gian)'
-      );
-      return;
-    }
     const timer = window.setInterval(() => {
-      setTimeLeft((prev) => Math.max(0, prev - 1));
-    }, 1000);
+      setElapsedSec(Math.floor((Date.now() - questionStartRef.current) / 1000));
+    }, 500);
     return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeLeft, finished, submittedState, currentIdx]);
+  }, [finished, submittedState, currentIdx, currentQuestion]);
 
   // Keyboard shortcuts (1-6 for options, Enter for submit/next)
   useEffect(() => {
@@ -206,14 +216,13 @@ export function QuizPlayer({
       if (
         currentQuestion.type === 'single_choice' ||
         currentQuestion.type === 'true_false' ||
-        currentQuestion.type === 'passage' ||
         currentQuestion.type === 'interactive_video' ||
         currentQuestion.type === 'poll'
       ) {
         const num = Number(e.key);
         if (num >= 1 && num <= currentQuestion.options.length) {
           const opt = currentQuestion.options[num - 1];
-          handleSubmitAnswer([opt.id], '', false);
+          handleSubmitAnswer([opt.id], '');
         }
       }
     };
@@ -224,34 +233,34 @@ export function QuizPlayer({
 
   const handleSubmitPayload = async (
     payload: InteractiveAnswerPayload,
-    timedOut: boolean,
     responseSummary?: string
   ) => {
     if (!currentQuestion || submittedState) return;
-    const elapsedSec = Math.max(
-      1,
-      Math.min(
-        currentQuestion.timeLimit,
-        Math.round((Date.now() - questionStartRef.current) / 1000)
-      )
-    );
+    const exactElapsedSec = Math.max(0, (Date.now() - questionStartRef.current) / 1000);
+    const recordedTimeSec = Math.max(1, Math.round(exactElapsedSec));
 
-    const { isCorrect, isPoll } = timedOut
-      ? { isCorrect: false, isPoll: isNonGradableType(currentQuestion.type) }
-      : evaluateInteractiveAnswer(currentQuestion, payload);
+    const { isCorrect, isPoll } = evaluateInteractiveAnswer(currentQuestion, payload);
 
     const nextStreak = isPoll ? streak : isCorrect ? streak + 1 : 0;
     const nextBestStreak = Math.max(bestStreak, nextStreak);
     const nextCorrect = isPoll ? correctCount : isCorrect ? correctCount + 1 : correctCount;
 
-    let pointsEarned = 0;
-    if (!isPoll && isCorrect) {
-      const timeRatio = Math.max(0, timeLeft / Math.max(1, currentQuestion.timeLimit));
-      const speedBonus = Math.round(currentQuestion.points * 0.25 * timeRatio);
-      const streakBonus = nextStreak >= 6 ? 300 : nextStreak >= 4 ? 200 : nextStreak >= 2 ? 100 : 0;
-      pointsEarned = currentQuestion.points + speedBonus + streakBonus;
-    }
+    const scoreBreakdown =
+      !isPoll && isCorrect
+        ? calculateSpeedScore(
+            currentQuestion.points,
+            currentQuestion.timeLimit,
+            exactElapsedSec,
+            nextStreak
+          )
+        : {
+            pointsEarned: 0,
+            speedPoints: 0,
+            streakBonus: 0,
+            isOvertime: exactElapsedSec > Math.max(1, currentQuestion.timeLimit),
+          };
 
+    const pointsEarned = scoreBreakdown.pointsEarned;
     const nextScore = score + pointsEarned;
     const chosenIds = payload.selectedOptionIds ?? [];
     const chosenText = payload.textAnswer?.trim() ?? '';
@@ -269,7 +278,7 @@ export function QuizPlayer({
       isCorrect,
       isPoll,
       pointsEarned,
-      timeSpentSec: elapsedSec,
+      timeSpentSec: recordedTimeSec,
     };
 
     const nextAnswers = [...answers, record];
@@ -280,7 +289,15 @@ export function QuizPlayer({
     setBestStreak(nextBestStreak);
     setCorrectCount(nextCorrect);
     setAnswers(nextAnswers);
-    setSubmittedState({ isCorrect, isPoll, pointsEarned, timedOut });
+    setSubmittedState({
+      isCorrect,
+      isPoll,
+      pointsEarned,
+      speedPoints: scoreBreakdown.speedPoints,
+      streakBonus: scoreBreakdown.streakBonus,
+      isOvertime: scoreBreakdown.isOvertime,
+      elapsedSec: recordedTimeSec,
+    });
 
     if (session) {
       const isLast = currentIdx + 1 >= orderedQuestions.length;
@@ -305,15 +322,8 @@ export function QuizPlayer({
     }
   };
 
-  const handleSubmitAnswer = async (
-    chosenIds: string[],
-    chosenText: string,
-    timedOut: boolean
-  ) => {
-    await handleSubmitPayload(
-      { selectedOptionIds: chosenIds, textAnswer: chosenText },
-      timedOut
-    );
+  const handleSubmitAnswer = async (chosenIds: string[], chosenText: string) => {
+    await handleSubmitPayload({ selectedOptionIds: chosenIds, textAnswer: chosenText });
   };
 
   const handleNextQuestion = async () => {
@@ -321,6 +331,8 @@ export function QuizPlayer({
       setCurrentIdx((i) => i + 1);
       setSelectedIds([]);
       setTextAnswer('');
+      setElapsedSec(0);
+      questionStartRef.current = Date.now();
       setSubmittedState(null);
       return;
     }
@@ -328,7 +340,7 @@ export function QuizPlayer({
     setFinished(true);
 
     const gradable = orderedQuestions.filter((q) => !isNonGradableType(q.type));
-    const maxScore = gradable.reduce((acc, q) => acc + Math.round(q.points * 1.25), 0);
+    const maxScore = gradable.reduce((acc, q) => acc + q.points, 0);
     const accuracy =
       gradable.length > 0 ? Math.round((correctCount / gradable.length) * 100) : 100;
     const totalTimeSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
@@ -364,6 +376,7 @@ export function QuizPlayer({
     setCurrentIdx(0);
     setSelectedIds([]);
     setTextAnswer('');
+    setElapsedSec(0);
     setSubmittedState(null);
     setScore(0);
     setStreak(0);
@@ -373,6 +386,7 @@ export function QuizPlayer({
     setFinished(false);
     setSavedNotice(null);
     startedAtRef.current = Date.now();
+    questionStartRef.current = Date.now();
   };
 
   if (!currentQuestion && !finished) {
@@ -520,7 +534,7 @@ export function QuizPlayer({
                   ? q.options
                       .filter((o) => ans?.selectedOptionIds.includes(o.id))
                       .map((o) => o.text)
-                      .join(', ') || '(Hết giờ)'
+                      .join(', ') || '(Chưa trả lời)'
                   : ans?.responseSummary || ans?.textAnswer || '(Bỏ trống)';
 
                 return (
@@ -590,7 +604,17 @@ export function QuizPlayer({
   }
 
   // ---------------- ACTIVE QUESTION STAGE ----------------
-  const progressPct = Math.round((timeLeft / Math.max(1, currentQuestion.timeLimit)) * 100);
+  const timeLimit = Math.max(1, currentQuestion.timeLimit);
+  const timeLeft = Math.max(0, timeLimit - elapsedSec);
+  const overtimeSec = Math.max(0, elapsedSec - timeLimit);
+  const isOvertime = elapsedSec > timeLimit;
+  const progressPct = Math.round((timeLeft / timeLimit) * 100);
+  const liveScorePreview = calculateSpeedScore(
+    currentQuestion.points,
+    timeLimit,
+    elapsedSec,
+    streak + 1
+  );
 
   return (
     <div className="min-h-screen bg-[#111622] text-white flex flex-col">
@@ -628,20 +652,28 @@ export function QuizPlayer({
             </div>
             <div
               className={`flex items-center gap-1.5 font-semibold ${
-                timeLeft <= 5 && !submittedState ? 'text-rose-400' : 'text-slate-200'
+                isOvertime && !submittedState
+                  ? 'text-amber-300'
+                  : timeLeft <= 5 && !submittedState
+                    ? 'text-amber-400'
+                    : 'text-slate-200'
               }`}
             >
               <Clock className="w-4 h-4" />
-              <span>{timeLeft}s</span>
+              <span>{isOvertime ? `Quá giờ +${overtimeSec}s` : `${timeLeft}s`}</span>
             </div>
           </div>
         </div>
 
-        {/* Countdown Progress Bar */}
-        <div className="h-1.5 w-full bg-white/10 overflow-hidden">
+        {/* Speed Benchmark Progress Bar */}
+        <div
+          className={`h-1.5 w-full overflow-hidden transition-colors ${
+            isOvertime ? 'bg-amber-500/20' : 'bg-white/10'
+          }`}
+        >
           <div
-            className={`h-full transition-all duration-1000 ease-linear ${
-              timeLeft <= 5 ? 'bg-rose-500' : 'bg-[#D946EF]'
+            className={`h-full transition-all duration-500 ease-linear ${
+              timeLeft <= 5 ? 'bg-amber-400' : 'bg-[#D946EF]'
             }`}
             style={{ width: `${progressPct}%` }}
           />
@@ -651,11 +683,15 @@ export function QuizPlayer({
       {/* Main Stage */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 flex flex-col justify-center gap-6">
         <div className="bg-[#1A2236] border border-white/10 rounded-xl p-6 sm:p-8 text-center">
-          <p className="text-xs text-slate-400 mb-3 tracking-wide">
+          <p className="text-xs text-slate-400 mb-3 tracking-wide tabular-nums">
             {QUESTION_TYPE_META[currentQuestion.type].label}
-            {!isNonGradableType(currentQuestion.type)
-              ? ` · ${currentQuestion.points} điểm chuẩn`
-              : ''}
+            {!isNonGradableType(currentQuestion.type) && !submittedState
+              ? isOvertime
+                ? ` · Đã quá mốc ${timeLimit}s — vẫn có thể trả lời (~${liveScorePreview.speedPoints.toLocaleString('vi-VN')} điểm khi đúng)`
+                : ` · Trả lời ngay nhận ~${liveScorePreview.speedPoints.toLocaleString('vi-VN')}/${currentQuestion.points.toLocaleString('vi-VN')} điểm`
+              : !isNonGradableType(currentQuestion.type)
+                ? ` · Mốc ${timeLimit}s · Tối đa ${currentQuestion.points.toLocaleString('vi-VN')} điểm`
+                : ''}
           </p>
 
           {currentQuestion.imageUrl && (
@@ -673,19 +709,6 @@ export function QuizPlayer({
             {currentQuestion.prompt}
           </h2>
         </div>
-
-        {/* Reading Passage Panel */}
-        {currentQuestion.type === 'passage' && currentQuestion.passageText && (
-          <div className="bg-[#161D2F] border border-white/12 rounded-xl p-5 sm:p-6 space-y-2 text-left">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-              <BookOpen className="w-4 h-4 text-[#E879C4]" />
-              Đoạn văn đọc hiểu
-            </div>
-            <div className="max-h-56 overflow-y-auto text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-line pr-1">
-              {currentQuestion.passageText}
-            </div>
-          </div>
-        )}
 
         {/* Interactive Video Panel */}
         {currentQuestion.type === 'interactive_video' && currentQuestion.videoUrl && (() => {
@@ -722,7 +745,7 @@ export function QuizPlayer({
             onSubmit={(e) => {
               e.preventDefault();
               if (!submittedState && textAnswer.trim()) {
-                handleSubmitAnswer([], textAnswer, false);
+                handleSubmitAnswer([], textAnswer);
               }
             }}
             className="bg-[#1A2236] border border-white/10 rounded-xl p-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
@@ -783,7 +806,7 @@ export function QuizPlayer({
                             : [...prev, opt.id]
                         );
                       } else {
-                        handleSubmitAnswer([opt.id], '', false);
+                        handleSubmitAnswer([opt.id], '');
                       }
                     }}
                     className={`min-h-[84px] rounded-xl border p-4 text-left flex items-center gap-3.5 transition-all duration-150 cursor-pointer disabled:cursor-default ${cardStyle}`}
@@ -809,7 +832,7 @@ export function QuizPlayer({
                 <button
                   type="button"
                   disabled={selectedIds.length === 0}
-                  onClick={() => handleSubmitAnswer(selectedIds, '', false)}
+                  onClick={() => handleSubmitAnswer(selectedIds, '')}
                   className="px-6 py-3 text-sm font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#A11A7B] disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   Xác nhận {selectedIds.length} phương án đã chọn
@@ -822,7 +845,7 @@ export function QuizPlayer({
             key={currentQuestion.id}
             question={currentQuestion}
             disabled={Boolean(submittedState)}
-            onSubmit={(payload, summaryText) => handleSubmitPayload(payload, false, summaryText)}
+            onSubmit={(payload, summaryText) => handleSubmitPayload(payload, summaryText)}
           />
         )}
 
@@ -852,15 +875,19 @@ export function QuizPlayer({
                   <>
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                     <span className="tabular-nums">
-                      Chính xác · +{submittedState.pointsEarned.toLocaleString('vi-VN')} điểm
+                      {submittedState.isOvertime
+                        ? `Chính xác (quá mốc thời gian · ${submittedState.elapsedSec}s) · +${submittedState.pointsEarned.toLocaleString('vi-VN')} điểm`
+                        : `Chính xác (${submittedState.elapsedSec}s) · +${submittedState.pointsEarned.toLocaleString('vi-VN')} điểm${
+                            submittedState.streakBonus > 0
+                              ? ` (gồm +${submittedState.streakBonus} thưởng chuỗi)`
+                              : ''
+                          }`}
                     </span>
                   </>
                 ) : (
                   <>
                     <XCircle className="w-4 h-4 text-rose-400" />
-                    <span>
-                      {submittedState.timedOut ? 'Hết thời gian trả lời' : 'Chưa chính xác'}
-                    </span>
+                    <span>Chưa chính xác</span>
                   </>
                 )}
               </div>

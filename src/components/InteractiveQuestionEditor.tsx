@@ -3,18 +3,24 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Copy,
   Plus,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
+  OPTION_THEMES,
+  createEmptyPassageSubQuestion,
   extractYouTubeEmbedUrl,
+  getEffectivePassageSubQuestions,
   type BlankSlotConfig,
   type CategoryGroupConfig,
   type FillTableConfig,
   type HotTextSegmentConfig,
   type MatchTableConfig,
   type MatchingPairConfig,
+  type PassageSubQuestion,
+  type PassageSubQuestionType,
   type QuizQuestion,
   type ReorderItemConfig,
 } from '../types/quiz';
@@ -54,25 +60,449 @@ export function InteractiveQuestionEditor({
     );
   }
 
-  // ---------------- PASSAGE (extra panel rendered above standard options) ----------------
+  // ---------------- PASSAGE (1 reading passage + multiple sub-questions underneath) ----------------
   if (question.type === 'passage') {
+    const subQuestions = getEffectivePassageSubQuestions(question);
+    const wordCount = (question.passageText ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+
+    const setSubQuestions = (nextSubs: PassageSubQuestion[]) => {
+      onChange((q) => ({
+        ...q,
+        options: [],
+        passageQuestions: nextSubs,
+      }));
+    };
+
+    const updateSub = (
+      subId: string,
+      updater: (sub: PassageSubQuestion) => PassageSubQuestion
+    ) => {
+      setSubQuestions(subQuestions.map((s) => (s.id === subId ? updater(s) : s)));
+    };
+
+    const handleAddSub = (subType: PassageSubQuestionType = 'single_choice') => {
+      const fresh = createEmptyPassageSubQuestion(subType);
+      setSubQuestions([...subQuestions, fresh]);
+    };
+
+    const handleDuplicateSub = (idx: number) => {
+      const src = subQuestions[idx];
+      const newId = makeId('pq');
+      const copy: PassageSubQuestion = {
+        ...src,
+        id: newId,
+        options: src.options.map((o, oIdx) => ({ ...o, id: `${newId}_opt_${oIdx + 1}` })),
+        acceptedAnswers: [...src.acceptedAnswers],
+      };
+      const next = [...subQuestions];
+      next.splice(idx + 1, 0, copy);
+      setSubQuestions(next);
+    };
+
+    const handleMoveSub = (idx: number, dir: -1 | 1) => {
+      const target = idx + dir;
+      if (target < 0 || target >= subQuestions.length) return;
+      const next = [...subQuestions];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      setSubQuestions(next);
+    };
+
+    const handleDeleteSub = (idx: number) => {
+      if (subQuestions.length <= 1) return;
+      setSubQuestions(subQuestions.filter((_, i) => i !== idx));
+    };
+
+    const handleChangeSubType = (sub: PassageSubQuestion, nextType: PassageSubQuestionType) => {
+      if (sub.type === nextType) return;
+      const fresh = createEmptyPassageSubQuestion(nextType, sub.id);
+      if (
+        (nextType === 'single_choice' || nextType === 'multi_select') &&
+        (sub.type === 'single_choice' || sub.type === 'multi_select') &&
+        sub.options.length >= 2
+      ) {
+        const mappedOpts = sub.options.map((o, idx) => ({
+          ...o,
+          isCorrect:
+            nextType === 'multi_select'
+              ? o.isCorrect
+              : idx === Math.max(0, sub.options.findIndex((opt) => opt.isCorrect)),
+        }));
+        updateSub(sub.id, () => ({ ...sub, type: nextType, options: mappedOpts }));
+        return;
+      }
+      updateSub(sub.id, () => ({
+        ...fresh,
+        prompt: sub.prompt,
+        explanation: sub.explanation,
+      }));
+    };
+
+    const subTypeOptions: Array<{ value: PassageSubQuestionType; label: string }> = [
+      { value: 'single_choice', label: 'Trắc nghiệm (1 đáp án)' },
+      { value: 'multi_select', label: 'Chọn nhiều đáp án' },
+      { value: 'true_false', label: 'Đúng / Sai' },
+      { value: 'fill_blank', label: 'Điền vào chỗ trống' },
+    ];
+
     return (
-      <section className="bg-white rounded-xl border border-[#E4E7EE] p-5 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <label htmlFor="passage-text" className="text-sm font-semibold text-[#141824]">
-            Đoạn văn / Ngữ liệu đọc hiểu
-          </label>
-          <span className="text-xs text-[#5A6275]">Hiển thị song song bên cạnh câu hỏi</span>
-        </div>
-        <textarea
-          id="passage-text"
-          rows={5}
-          value={question.passageText ?? ''}
-          onChange={(e) => onChange((q) => ({ ...q, passageText: e.target.value }))}
-          placeholder="Dán đoạn văn, bài thơ, hoặc dữ kiện khoa học để người chơi đọc và trả lời câu hỏi..."
-          className="w-full text-sm text-[#141824] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none p-4 resize-y leading-relaxed"
-        />
-      </section>
+      <div className="space-y-5">
+        {/* Reading Passage Body */}
+        <section className="bg-white rounded-xl border border-[#E4E7EE] p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="passage-text" className="text-sm font-semibold text-[#141824]">
+              Đoạn văn đề bài (Ngữ liệu đọc hiểu)
+            </label>
+            <span className="text-xs text-[#5A6275] tabular-nums">
+              {wordCount} từ · Dùng chung cho {subQuestions.length} câu hỏi bên dưới
+            </span>
+          </div>
+          <textarea
+            id="passage-text"
+            rows={6}
+            value={question.passageText ?? ''}
+            onChange={(e) => onChange((q) => ({ ...q, passageText: e.target.value }))}
+            placeholder="Nhập hoặc dán đoạn văn, bài thơ, tài liệu lịch sử hoặc dữ kiện khoa học làm đề bài chung..."
+            className="w-full text-sm text-[#141824] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none p-4 resize-y leading-relaxed"
+          />
+        </section>
+
+        {/* Multiple Sub-Questions Linked to Passage */}
+        <section className="space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#141824] tabular-nums">
+                Các câu hỏi liên quan đến đoạn văn ({subQuestions.length})
+              </h2>
+              <p className="text-xs text-[#5A6275] mt-0.5">
+                Thêm bao nhiêu câu hỏi tùy ý cho cùng một đoạn văn đề bài ở trên.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleAddSub('single_choice')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Thêm câu hỏi
+            </button>
+          </div>
+
+          <div className="space-y-4">
+            {subQuestions.map((sub, sIdx) => (
+              <div
+                key={sub.id}
+                className="bg-white rounded-xl border border-[#D7DCE5] p-5 space-y-4"
+              >
+                {/* Sub-question header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#ECEFF4]">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-md bg-[#141824] text-white text-xs font-mono font-semibold tabular-nums">
+                      Câu nhỏ {sIdx + 1}
+                    </span>
+                    <select
+                      value={sub.type}
+                      onChange={(e) =>
+                        handleChangeSubType(sub, e.target.value as PassageSubQuestionType)
+                      }
+                      aria-label={`Loại câu nhỏ ${sIdx + 1}`}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D7DCE5] bg-[#F7F8FA] text-[#141824] focus:bg-white focus:border-[#881367] focus:outline-none"
+                    >
+                      {subTypeOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={sIdx === 0}
+                      onClick={() => handleMoveSub(sIdx, -1)}
+                      title="Di chuyển lên"
+                      className="p-1.5 rounded-md text-[#5A6275] hover:bg-[#F3F5F8] disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sIdx === subQuestions.length - 1}
+                      onClick={() => handleMoveSub(sIdx, 1)}
+                      title="Di chuyển xuống"
+                      className="p-1.5 rounded-md text-[#5A6275] hover:bg-[#F3F5F8] disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateSub(sIdx)}
+                      title="Nhân bản câu nhỏ"
+                      className="p-1.5 rounded-md text-[#5A6275] hover:bg-[#F3F5F8] cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={subQuestions.length <= 1}
+                      onClick={() => handleDeleteSub(sIdx)}
+                      title="Xóa câu nhỏ"
+                      className="p-1.5 rounded-md text-[#5A6275] hover:text-[#BE123C] hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sub-question prompt */}
+                <textarea
+                  rows={2}
+                  value={sub.prompt}
+                  onChange={(e) =>
+                    updateSub(sub.id, (prev) => ({ ...prev, prompt: e.target.value }))
+                  }
+                  placeholder={`Nhập nội dung câu hỏi nhỏ ${sIdx + 1} liên quan đến đoạn văn trên...`}
+                  className="w-full text-sm font-medium text-[#141824] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none p-3 resize-y"
+                />
+
+                {/* Sub-question answer editor */}
+                {sub.type === 'fill_blank' ? (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-semibold text-[#454D5E]">
+                      Đáp án điền vào chỗ trống được chấp nhận
+                    </div>
+                    {sub.acceptedAnswers.map((ans, aIdx) => (
+                      <div key={aIdx} className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded bg-[#141824] text-white text-[11px] font-mono font-semibold flex items-center justify-center shrink-0">
+                          {aIdx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={ans}
+                          onChange={(e) =>
+                            updateSub(sub.id, (prev) => ({
+                              ...prev,
+                              acceptedAnswers: prev.acceptedAnswers.map((v, i) =>
+                                i === aIdx ? e.target.value : v
+                              ),
+                            }))
+                          }
+                          placeholder={aIdx === 0 ? 'Đáp án chính xác...' : 'Biến thể chấp nhận khác...'}
+                          className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#D7DCE5] focus:border-[#881367] focus:outline-none"
+                        />
+                        {sub.acceptedAnswers.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSub(sub.id, (prev) => ({
+                                ...prev,
+                                acceptedAnswers: prev.acceptedAnswers.filter((_, i) => i !== aIdx),
+                              }))
+                            }
+                            className="p-1.5 rounded text-[#5A6275] hover:text-[#BE123C] hover:bg-rose-50 cursor-pointer"
+                            aria-label="Xóa đáp án"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSub(sub.id, (prev) => ({
+                          ...prev,
+                          acceptedAnswers: [...prev.acceptedAnswers, ''],
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#881367] hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm biến thể đáp án
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-[#5A6275]">
+                        {sub.type === 'multi_select'
+                          ? 'Nhấn dấu tích để chọn nhiều đáp án đúng'
+                          : 'Nhấn dấu tích để chọn 1 đáp án đúng'}
+                      </span>
+                      {sub.type !== 'true_false' && sub.options.length < 6 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSub(sub.id, (prev) => ({
+                              ...prev,
+                              options: [
+                                ...prev.options,
+                                {
+                                  id: `${prev.id}_opt_${Date.now().toString(36)}`,
+                                  text: '',
+                                  isCorrect: false,
+                                },
+                              ],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#881367] hover:underline cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Thêm phương án
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {sub.options.map((opt, oIdx) => {
+                        const theme = OPTION_THEMES[oIdx % OPTION_THEMES.length];
+                        return (
+                          <div
+                            key={opt.id}
+                            className={`rounded-lg border p-3 space-y-2 transition-colors ${
+                              opt.isCorrect
+                                ? 'bg-emerald-50/70 border-emerald-500'
+                                : 'bg-[#F7F8FA] border-[#E4E7EE]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`w-6 h-6 rounded ${theme.bg} text-white text-[11px] font-mono font-semibold flex items-center justify-center shrink-0`}
+                                >
+                                  {theme.key}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSub(sub.id, (prev) => ({
+                                      ...prev,
+                                      options:
+                                        prev.type === 'multi_select'
+                                          ? prev.options.map((o) =>
+                                              o.id === opt.id
+                                                ? { ...o, isCorrect: !o.isCorrect }
+                                                : o
+                                            )
+                                          : prev.options.map((o) => ({
+                                              ...o,
+                                              isCorrect: o.id === opt.id,
+                                            })),
+                                    }))
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    opt.isCorrect
+                                      ? 'bg-emerald-700 text-white'
+                                      : 'bg-white border border-[#D7DCE5] text-[#454D5E] hover:bg-[#ECEFF4]'
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  {opt.isCorrect ? 'Đáp án đúng' : 'Chọn đúng'}
+                                </button>
+                              </div>
+
+                              {sub.type !== 'true_false' && sub.options.length > 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSub(sub.id, (prev) => {
+                                      const nextOpts = prev.options.filter((o) => o.id !== opt.id);
+                                      if (!nextOpts.some((o) => o.isCorrect) && nextOpts.length > 0) {
+                                        nextOpts[0] = { ...nextOpts[0], isCorrect: true };
+                                      }
+                                      return { ...prev, options: nextOpts };
+                                    })
+                                  }
+                                  className="p-1 rounded text-[#727B8E] hover:text-[#BE123C] hover:bg-rose-50 cursor-pointer"
+                                  aria-label="Xóa phương án"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+
+                            <input
+                              type="text"
+                              readOnly={sub.type === 'true_false'}
+                              value={opt.text}
+                              onChange={(e) =>
+                                updateSub(sub.id, (prev) => ({
+                                  ...prev,
+                                  options: prev.options.map((o) =>
+                                    o.id === opt.id ? { ...o, text: e.target.value } : o
+                                  ),
+                                }))
+                              }
+                              placeholder={`Nhập phương án ${theme.key}...`}
+                              className="w-full px-3 py-2 text-xs text-[#141824] placeholder:text-[#98A0B2] bg-white rounded-md border border-[#E4E7EE] focus:border-[#881367] focus:outline-none"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional per-sub-question explanation */}
+                <input
+                  type="text"
+                  value={sub.explanation ?? ''}
+                  onChange={(e) =>
+                    updateSub(sub.id, (prev) => ({ ...prev, explanation: e.target.value }))
+                  }
+                  placeholder={`Giải thích riêng cho câu nhỏ ${sIdx + 1} (tùy chọn)...`}
+                  className="w-full px-3 py-2 text-xs text-[#454D5E] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none"
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Bottom Add Sub-Question Bar */}
+          <div className="rounded-xl border border-dashed border-[#C7CDD9] bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-medium text-[#5A6275]">
+              Thêm nhanh câu hỏi mới gắn với đoạn văn này:
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleAddSub('single_choice')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#FDF5FA] border border-[#881367]/30 text-[#881367] hover:bg-[#881367] hover:text-white transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Trắc nghiệm
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddSub('multi_select')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Chọn nhiều
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddSub('true_false')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Đúng / Sai
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddSub('fill_blank')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Điền chỗ trống
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
     );
   }
 

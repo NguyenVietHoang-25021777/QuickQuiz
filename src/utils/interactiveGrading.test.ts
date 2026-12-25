@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   BASIC_QUESTION_TYPES,
   INTERACTIVE_QUESTION_TYPES,
+  calculateSpeedScore,
   createEmptyQuestion,
   evaluateInteractiveAnswer,
 } from '../types/quiz';
@@ -98,4 +99,67 @@ assert.equal(
 const openQ = createEmptyQuestion('open_ended');
 assert.equal(evaluateInteractiveAnswer(openQ, { textAnswer: 'Trả lời mở' }).isPoll, true);
 
-console.log('ALL 15 interactive question types grading tests PASSED.');
+// 10. passage (multi-question reading passage)
+const passageQ = createEmptyQuestion('passage');
+passageQ.passageQuestions = [
+  {
+    id: 'pq_1',
+    type: 'single_choice',
+    prompt: 'Câu 1',
+    options: [
+      { id: 'o1', text: 'A', isCorrect: false },
+      { id: 'o2', text: 'B', isCorrect: true },
+    ],
+    acceptedAnswers: [],
+    explanation: '',
+  },
+  {
+    id: 'pq_2',
+    type: 'fill_blank',
+    prompt: 'Câu 2',
+    options: [],
+    acceptedAnswers: ['quang hợp'],
+    explanation: '',
+  },
+];
+assert.equal(
+  evaluateInteractiveAnswer(passageQ, {
+    passageAnswers: {
+      pq_1: { selectedOptionIds: ['o2'] },
+      pq_2: { textAnswer: 'Quang hợp' },
+    },
+  }).isCorrect,
+  true
+);
+assert.equal(
+  evaluateInteractiveAnswer(passageQ, {
+    passageAnswers: {
+      pq_1: { selectedOptionIds: ['o1'] },
+      pq_2: { textAnswer: 'Quang hợp' },
+    },
+  }).isCorrect,
+  false
+);
+
+// 11. Speed-based scoring & overtime reduced points (no auto-skip)
+const instant = calculateSpeedScore(1000, 30, 0, 1);
+const fast = calculateSpeedScore(1000, 30, 5, 1);
+const mid = calculateSpeedScore(1000, 30, 15, 1);
+const buzzer = calculateSpeedScore(1000, 30, 30, 1);
+const overtimeEarly = calculateSpeedScore(1000, 30, 35, 1);
+const overtimeMid = calculateSpeedScore(1000, 30, 45, 1);
+const overtimeLate = calculateSpeedScore(1000, 30, 120, 1);
+
+assert.equal(instant.pointsEarned, 1000);
+assert.equal(instant.isOvertime, false);
+assert.ok(instant.pointsEarned > fast.pointsEarned);
+assert.ok(fast.pointsEarned > mid.pointsEarned);
+assert.ok(mid.pointsEarned > buzzer.pointsEarned);
+assert.equal(buzzer.pointsEarned, 600);
+assert.equal(overtimeEarly.isOvertime, true);
+assert.ok(buzzer.pointsEarned > overtimeEarly.pointsEarned);
+assert.ok(overtimeEarly.pointsEarned > overtimeMid.pointsEarned);
+assert.ok(overtimeMid.pointsEarned > overtimeLate.pointsEarned);
+assert.equal(overtimeLate.pointsEarned, 300, 'Overtime correct answer keeps 30% minimum floor');
+
+console.log('ALL 15 interactive question types grading & speed scoring tests PASSED.');

@@ -76,6 +76,17 @@ export interface MatchTableConfig {
   rows: MatchTableRowConfig[];
 }
 
+export type PassageSubQuestionType = 'single_choice' | 'multi_select' | 'true_false' | 'fill_blank';
+
+export interface PassageSubQuestion {
+  id: string;
+  type: PassageSubQuestionType;
+  prompt: string;
+  options: QuestionOption[];
+  acceptedAnswers: string[];
+  explanation?: string;
+}
+
 export interface QuizQuestion {
   id: string;
   type: QuestionType;
@@ -89,6 +100,7 @@ export interface QuizQuestion {
   // Extended interactive fields
   sampleAnswer?: string;
   passageText?: string;
+  passageQuestions?: PassageSubQuestion[];
   videoUrl?: string;
   videoTimestampSec?: number;
   tableConfig?: FillTableConfig;
@@ -102,9 +114,15 @@ export interface QuizQuestion {
   matchTableConfig?: MatchTableConfig;
 }
 
+export interface PassageSubAnswer {
+  selectedOptionIds?: string[];
+  textAnswer?: string;
+}
+
 export interface InteractiveAnswerPayload {
   selectedOptionIds?: string[];
   textAnswer?: string;
+  passageAnswers?: Record<string, PassageSubAnswer>; // key: subQuestion.id
   tableAnswers?: Record<string, string>; // key: `${rowIdx}_${colIdx}`
   blankAnswers?: Record<string, string>; // key: slot.id -> chosen text
   categoryAssignments?: Record<string, string>; // key: itemText -> categoryId
@@ -295,7 +313,7 @@ export const QUESTION_TYPE_META: Record<QuestionType, QuestionTypeInfo> = {
   passage: {
     label: 'Đoạn văn',
     shortLabel: 'Đoạn văn',
-    description: 'Đọc đoạn ngữ liệu bên trái và trả lời câu hỏi đọc hiểu đi kèm.',
+    description: 'Một đoạn văn đề bài kèm nhiều câu hỏi đọc hiểu liên quan ngay bên dưới.',
     group: 'basic',
   },
   interactive_video: {
@@ -509,14 +527,11 @@ export function createEmptyQuestion(type: QuestionType = 'single_choice'): QuizQ
     case 'passage':
       return {
         ...base,
-        timeLimit: 60,
+        timeLimit: 90,
+        points: 1500,
+        prompt: 'Đọc đoạn văn sau và trả lời các câu hỏi bên dưới:',
         passageText: '',
-        options: [
-          { id: `${id}_opt_1`, text: '', isCorrect: true },
-          { id: `${id}_opt_2`, text: '', isCorrect: false },
-          { id: `${id}_opt_3`, text: '', isCorrect: false },
-          { id: `${id}_opt_4`, text: '', isCorrect: false },
-        ],
+        passageQuestions: [createEmptyPassageSubQuestion('single_choice', `${id}_pq1`)],
       };
 
     case 'interactive_video':
@@ -666,6 +681,95 @@ export function normalizeAnswerText(value: string): string {
     .replace(/,/g, '.');
 }
 
+export function createEmptyPassageSubQuestion(
+  type: PassageSubQuestionType = 'single_choice',
+  forcedId?: string
+): PassageSubQuestion {
+  const id =
+    forcedId || `pq_${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`;
+  if (type === 'true_false') {
+    return {
+      id,
+      type,
+      prompt: '',
+      options: [
+        { id: `${id}_opt_1`, text: 'Đúng', isCorrect: true },
+        { id: `${id}_opt_2`, text: 'Sai', isCorrect: false },
+      ],
+      acceptedAnswers: [],
+      explanation: '',
+    };
+  }
+  if (type === 'fill_blank') {
+    return {
+      id,
+      type,
+      prompt: '',
+      options: [],
+      acceptedAnswers: [''],
+      explanation: '',
+    };
+  }
+  return {
+    id,
+    type,
+    prompt: '',
+    options: [
+      { id: `${id}_opt_1`, text: '', isCorrect: true },
+      { id: `${id}_opt_2`, text: '', isCorrect: false },
+      { id: `${id}_opt_3`, text: '', isCorrect: false },
+      { id: `${id}_opt_4`, text: '', isCorrect: false },
+    ],
+    acceptedAnswers: [],
+    explanation: '',
+  };
+}
+
+export function getEffectivePassageSubQuestions(question: QuizQuestion): PassageSubQuestion[] {
+  if (question.passageQuestions && question.passageQuestions.length > 0) {
+    return question.passageQuestions;
+  }
+  // Backward compatibility for legacy single-question passage records
+  if (question.options.length >= 2) {
+    return [
+      {
+        id: `${question.id}_pq_legacy`,
+        type:
+          question.options.filter((o) => o.isCorrect).length > 1
+            ? 'multi_select'
+            : 'single_choice',
+        prompt: question.prompt,
+        options: question.options,
+        acceptedAnswers: [],
+        explanation: question.explanation,
+      },
+    ];
+  }
+  return [];
+}
+
+export function evaluatePassageSubQuestion(
+  sub: PassageSubQuestion,
+  answer?: PassageSubAnswer
+): boolean {
+  if (!answer) return false;
+  if (sub.type === 'fill_blank') {
+    const normalizedInput = normalizeAnswerText(answer.textAnswer ?? '');
+    const valid = sub.acceptedAnswers.map(normalizeAnswerText).filter(Boolean);
+    return normalizedInput.length > 0 && valid.includes(normalizedInput);
+  }
+  const correctIds = sub.options
+    .filter((o) => o.isCorrect)
+    .map((o) => o.id)
+    .sort();
+  const chosenIds = [...(answer.selectedOptionIds ?? [])].sort();
+  return (
+    correctIds.length > 0 &&
+    correctIds.length === chosenIds.length &&
+    correctIds.every((id, idx) => id === chosenIds[idx])
+  );
+}
+
 export function isNonGradableType(type: QuestionType): boolean {
   return type === 'poll' || type === 'open_ended';
 }
@@ -675,7 +779,6 @@ export function isOptionChoiceType(type: QuestionType): boolean {
     type === 'single_choice' ||
     type === 'multi_select' ||
     type === 'true_false' ||
-    type === 'passage' ||
     type === 'interactive_video' ||
     type === 'poll'
   );
@@ -698,6 +801,14 @@ export function evaluateInteractiveAnswer(
 ): { isCorrect: boolean; isPoll: boolean } {
   if (question.type === 'poll' || question.type === 'open_ended') {
     return { isCorrect: true, isPoll: true };
+  }
+
+  if (question.type === 'passage') {
+    const subs = getEffectivePassageSubQuestions(question);
+    if (subs.length === 0) return { isCorrect: false, isPoll: false };
+    const answersMap = payload.passageAnswers ?? {};
+    const allCorrect = subs.every((sub) => evaluatePassageSubQuestion(sub, answersMap[sub.id]));
+    return { isCorrect: allCorrect, isPoll: false };
   }
 
   if (question.type === 'fill_blank') {
@@ -823,4 +934,54 @@ export function extractYouTubeEmbedUrl(url: string, startSec = 0): string | null
     return `https://www.youtube.com/embed/${ytMatch[1]}${startParam}`;
   }
   return null;
+}
+
+export interface SpeedScoreResult {
+  pointsEarned: number;
+  speedPoints: number;
+  streakBonus: number;
+  isOvertime: boolean;
+}
+
+/**
+ * Converts response time into points using `timeLimitSec` as the speed benchmark.
+ * - Within `timeLimitSec`: scales smoothly from 100% (instant) down to 60% (at the limit) + streak bonus.
+ * - After `timeLimitSec` (overtime): question stays open; correct answers still earn reduced points
+ *   scaling from 50% down to a guaranteed 30% floor (no streak bonus).
+ */
+export function calculateSpeedScore(
+  basePoints: number,
+  timeLimitSec: number,
+  elapsedSec: number,
+  nextStreak = 1
+): SpeedScoreResult {
+  const safeLimit = Math.max(1, timeLimitSec);
+  const safeElapsed = Math.max(0, elapsedSec);
+  const isOvertime = safeElapsed > safeLimit;
+
+  if (basePoints <= 0) {
+    return { pointsEarned: 0, speedPoints: 0, streakBonus: 0, isOvertime };
+  }
+
+  if (!isOvertime) {
+    const remainingRatio = Math.max(0, Math.min(1, (safeLimit - safeElapsed) / safeLimit));
+    const speedPoints = Math.round(basePoints * (0.6 + 0.4 * remainingRatio));
+    const streakBonus =
+      nextStreak >= 6 ? 300 : nextStreak >= 4 ? 200 : nextStreak >= 2 ? 100 : 0;
+    return {
+      pointsEarned: speedPoints + streakBonus,
+      speedPoints,
+      streakBonus,
+      isOvertime: false,
+    };
+  }
+
+  const overtimeRatio = Math.min(1, (safeElapsed - safeLimit) / safeLimit);
+  const speedPoints = Math.round(basePoints * (0.5 - 0.2 * overtimeRatio));
+  return {
+    pointsEarned: speedPoints,
+    speedPoints,
+    streakBonus: 0,
+    isOvertime: true,
+  };
 }

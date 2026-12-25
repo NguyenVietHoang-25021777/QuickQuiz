@@ -1,21 +1,31 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
+  Copy,
   Download,
   FileSpreadsheet,
   FileText,
   FileUp,
+  Layers,
+  Play,
   RefreshCw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  BASIC_QUESTION_TYPES,
+  INTERACTIVE_QUESTION_TYPES,
   OPTION_THEMES,
   POINTS_OPTIONS,
   QUESTION_TYPE_META,
   TIME_LIMIT_OPTIONS,
+  getEffectivePassageSubQuestions,
+  isNonGradableType,
+  isOptionChoiceType,
+  type QuestionType,
   type QuizQuestion,
   type QuizSubject,
 } from '../types/quiz';
@@ -26,6 +36,11 @@ import {
   type FileParseResult,
   type ParsedQuestionDraft,
 } from '../utils/fileQuestionParser';
+import {
+  QUESTION_TEXT_TEMPLATES,
+  buildAllInteractiveTemplatesText,
+  downloadAllInteractiveTemplatesTxt,
+} from '../utils/questionTextTemplates';
 
 interface FileImportModalProps {
   mode: 'create' | 'append';
@@ -38,32 +53,220 @@ interface FileImportModalProps {
   onClose: () => void;
 }
 
-const SAMPLE_PASTE_TEXT = `Câu 1: Đơn vị đo công suất trong hệ SI là gì?
-A. Jun (J)    B. Oát (W)    C. Niutơn (N)    D. Vôn (V)
-Đáp án: B
-Giải thích: Công suất P = A / t có đơn vị là J/s, gọi là Oát (W).
+function InteractiveDraftSummary({ question }: { question: QuizQuestion }) {
+  switch (question.type) {
+    case 'passage': {
+      const subs = getEffectivePassageSubQuestions(question);
+      return (
+        <div className="space-y-2.5 text-xs">
+          {question.passageText && (
+            <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] text-[#454D5E] leading-relaxed">
+              <div className="inline-flex items-center gap-1 font-semibold text-[#141824] mb-1">
+                <BookOpen className="w-3.5 h-3.5 text-[#881367]" />
+                Đoạn văn đề bài ({subs.length} câu hỏi nhỏ)
+              </div>
+              <p className="line-clamp-3 whitespace-pre-line">{question.passageText}</p>
+            </div>
+          )}
+          <div className="space-y-1.5">
+            {subs.map((sub, idx) => {
+              const ansText =
+                sub.type === 'fill_blank'
+                  ? sub.acceptedAnswers.join(' / ')
+                  : sub.options
+                      .filter((o) => o.isCorrect)
+                      .map((o) => o.text)
+                      .join(', ');
+              return (
+                <div
+                  key={sub.id}
+                  className="px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                >
+                  <span className="text-[#141824] font-medium">
+                    <span className="font-mono font-semibold text-[#881367] mr-1.5">
+                      Câu nhỏ {idx + 1}:
+                    </span>
+                    {sub.prompt}
+                  </span>
+                  <span className="text-emerald-800 font-semibold shrink-0">
+                    Đáp án: {ansText || '—'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
 
-Câu 2: Chọn tất cả các ngôn ngữ lập trình phổ biến trong phát triển web:
-*A. TypeScript
-B. Photoshop
-*C. Python
-*D. JavaScript
+    case 'open_ended':
+      return (
+        <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] text-xs text-[#454D5E]">
+          <span className="font-semibold text-[#141824]">Gợi ý đáp án: </span>
+          {question.sampleAnswer?.trim() || 'Câu hỏi tự luận không chấm tự động.'}
+        </div>
+      );
 
-Câu 3: Nước tinh khiết sôi ở 100°C tại áp suất tiêu chuẩn 1 atm.
-A. Đúng
-B. Sai
-Đáp án: A
+    case 'fill_table': {
+      const cfg = question.tableConfig;
+      if (!cfg) return null;
+      return (
+        <div className="overflow-x-auto rounded-lg border border-[#E4E7EE]">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="bg-[#F7F8FA] border-b border-[#E4E7EE]">
+                {cfg.headers.map((h, i) => (
+                  <th key={i} className="px-3 py-2 font-semibold text-[#141824]">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#ECEFF4]">
+              {cfg.rows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {row.map((cell, cIdx) => (
+                    <td key={cIdx} className="px-3 py-1.5 text-[#454D5E]">
+                      {cell.isBlank ? (
+                        <span className="inline-block px-2 py-0.5 rounded bg-emerald-50 border border-emerald-400 text-emerald-900 font-semibold">
+                          [Ô điền: {cell.value}]
+                        </span>
+                      ) : (
+                        cell.value
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
 
-Câu 4: Giá trị của 2^5 bằng bao nhiêu?
-Đáp án: 32
-Giải thích: 2 × 2 × 2 × 2 × 2 = 32.`;
+    case 'drag_drop':
+    case 'dropdown': {
+      const slots = question.blankSlots ?? [];
+      return (
+        <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] space-y-2 text-xs">
+          <p className="text-[#141824] font-medium leading-relaxed">
+            {(question.blankTemplate ?? '').replace(/\[\[(\d+)\]\]/g, (_, n) => {
+              const slot = slots[Number(n) - 1];
+              return slot ? ` [${slot.correctAnswer}] ` : ` [[${n}]] `;
+            })}
+          </p>
+          <div className="text-[#5A6275] space-y-0.5">
+            {slots.map((s, i) => (
+              <div key={s.id}>
+                Chỗ trống {i + 1}: <span className="font-semibold text-emerald-800">{s.correctAnswer}</span>
+                {question.type === 'dropdown' && s.options.length > 0
+                  ? ` (Lựa chọn: ${s.options.join(' | ')})`
+                  : ''}
+              </div>
+            ))}
+            {question.type === 'drag_drop' && (question.extraBankItems?.length ?? 0) > 0 && (
+              <div>Từ gây nhiễu: {question.extraBankItems?.join(' · ')}</div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    case 'categorize':
+      return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          {(question.categories ?? []).map((cat) => (
+            <div key={cat.id} className="p-2.5 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE]">
+              <div className="font-semibold text-[#141824] mb-1">{cat.name}</div>
+              <div className="text-[#454D5E]">{cat.items.join(' · ')}</div>
+            </div>
+          ))}
+        </div>
+      );
+
+    case 'reorder':
+      return (
+        <ol className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] space-y-1 text-xs text-[#141824] list-decimal list-inside tabular-nums">
+          {(question.reorderItems ?? []).map((item) => (
+            <li key={item.id}>{item.text}</li>
+          ))}
+        </ol>
+      );
+
+    case 'matching':
+      return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          {(question.matchingPairs ?? []).map((pair) => (
+            <div
+              key={pair.id}
+              className="px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] flex items-center justify-between gap-2"
+            >
+              <span className="font-medium text-[#141824]">{pair.left}</span>
+              <span className="text-[#881367] font-semibold shrink-0">↔</span>
+              <span className="text-emerald-800 font-semibold text-right">{pair.right}</span>
+            </div>
+          ))}
+        </div>
+      );
+
+    case 'hot_text':
+      return (
+        <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] text-xs leading-relaxed flex flex-wrap items-center gap-1">
+          {(question.hotTextSegments ?? []).map((seg) =>
+            seg.selectable ? (
+              <span
+                key={seg.id}
+                className={`px-2 py-0.5 rounded border font-semibold ${
+                  seg.isCorrect
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                    : 'bg-white border-[#C7CDD9] text-[#454D5E]'
+                }`}
+              >
+                {seg.text}
+              </span>
+            ) : (
+              <span key={seg.id} className="text-[#454D5E]">
+                {seg.text}
+              </span>
+            )
+          )}
+        </div>
+      );
+
+    case 'match_table': {
+      const cfg = question.matchTableConfig;
+      if (!cfg) return null;
+      return (
+        <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] space-y-1.5 text-xs">
+          <div className="text-[#5A6275]">
+            Cột: <span className="font-semibold text-[#141824]">{cfg.columns.join(' | ')}</span>
+          </div>
+          {cfg.rows.map((r) => (
+            <div key={r.id} className="flex items-center justify-between gap-2 text-[#141824]">
+              <span>• {r.prompt}</span>
+              <span className="font-semibold text-emerald-800 shrink-0">
+                → {cfg.columns[r.correctColIndex] ?? ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    default:
+      return null;
+  }
+}
 
 export function FileImportModal({
   mode,
   onConfirmImport,
   onClose,
 }: FileImportModalProps) {
-  const [sourceTab, setSourceTab] = useState<'file' | 'paste'>('file');
+  const [sourceTab, setSourceTab] = useState<'file' | 'paste' | 'templates'>('file');
+  const [selectedTemplateType, setSelectedTemplateType] =
+    useState<Exclude<QuestionType, 'poll'>>('drag_drop');
+  const [copiedTemplateType, setCopiedTemplateType] = useState<string | null>(null);
   const [pasteText, setPasteText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [parsing, setParsing] = useState(false);
@@ -135,6 +338,35 @@ export function FileImportModal({
     applyParseResult(parsed);
   };
 
+  const handleCopyTemplate = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTemplateType(key);
+      window.setTimeout(() => setCopiedTemplateType(null), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleInsertTemplateToPaste = (text: string, append: boolean) => {
+    setPasteText((prev) => {
+      if (!append || !prev.trim()) return text;
+      return `${prev.trim()}\n\n${text}`;
+    });
+    setSourceTab('paste');
+    setParseError(null);
+  };
+
+  const handleParseAll15TemplatesNow = () => {
+    const fullText = buildAllInteractiveTemplatesText();
+    const parsed = parseQuestionsFromRawText(
+      fullText,
+      'QuickQuiz_Mau_15_Dang_Cau_Hoi_Tuong_Tac.txt',
+      'TXT'
+    );
+    applyParseResult(parsed);
+  };
+
   const handleReParseRawText = () => {
     if (!result) return;
     const reparsed = parseQuestionsFromRawText(
@@ -170,11 +402,11 @@ export function FileImportModal({
         const q = d.question;
         if (q.type === 'poll') return d;
         const nextOptions =
-          q.type === 'single_choice' || q.type === 'true_false'
-            ? q.options.map((o) => ({ ...o, isCorrect: o.id === optionId }))
-            : q.options.map((o) =>
+          q.type === 'multi_select'
+            ? q.options.map((o) =>
                 o.id === optionId ? { ...o, isCorrect: !o.isCorrect } : o
-              );
+              )
+            : q.options.map((o) => ({ ...o, isCorrect: o.id === optionId }));
         return {
           ...d,
           hasDetectedAnswer: nextOptions.some((o) => o.isCorrect),
@@ -220,7 +452,7 @@ export function FileImportModal({
         question: {
           ...d.question,
           timeLimit: time,
-          points: d.question.type === 'poll' ? 0 : points,
+          points: isNonGradableType(d.question.type) ? 0 : points,
         },
       }))
     );
@@ -305,16 +537,41 @@ export function FileImportModal({
                     <FileText className="w-3.5 h-3.5" />
                     Dán văn bản đề thi
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceTab('templates');
+                      setParseError(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      sourceTab === 'templates'
+                        ? 'bg-white text-[#141824] shadow-sm'
+                        : 'text-[#5A6275] hover:text-[#141824]'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    Mẫu văn bản (15 dạng)
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={downloadExcelQuizTemplate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#881367]" />
-                  Tải file mẫu Excel (.xlsx)
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={downloadAllInteractiveTemplatesTxt}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+                    Tải mẫu 15 dạng (.txt)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadExcelQuizTemplate}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#D7DCE5] text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#881367]" />
+                    Tải mẫu Excel (.xlsx)
+                  </button>
+                </div>
               </div>
 
               {sourceTab === 'file' ? (
@@ -393,29 +650,38 @@ export function FileImportModal({
                     </div>
                   </div>
                 </div>
-              ) : (
+              ) : sourceTab === 'paste' ? (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
                       htmlFor="paste-quiz-text"
                       className="text-xs font-semibold text-[#454D5E]"
                     >
-                      Dán trực tiếp nội dung đề thi từ Word, Google Docs hoặc văn bản
+                      Dán trực tiếp nội dung đề thi từ Word, Google Docs hoặc văn bản (hỗ trợ đủ 15 dạng tương tác)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setPasteText(SAMPLE_PASTE_TEXT)}
-                      className="text-xs font-semibold text-[#881367] hover:underline cursor-pointer whitespace-nowrap"
-                    >
-                      Chèn văn bản mẫu để thử
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setSourceTab('templates')}
+                        className="text-xs font-medium text-[#5A6275] hover:text-[#141824] cursor-pointer whitespace-nowrap"
+                      >
+                        Xem cú pháp từng dạng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPasteText(buildAllInteractiveTemplatesText())}
+                        className="text-xs font-semibold text-[#881367] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Chèn mẫu đủ 15 dạng để thử
+                      </button>
+                    </div>
                   </div>
                   <textarea
                     id="paste-quiz-text"
-                    rows={11}
+                    rows={12}
                     value={pasteText}
                     onChange={(e) => setPasteText(e.target.value)}
-                    placeholder="Câu 1: Nội dung câu hỏi...&#10;A. Phương án 1&#10;*B. Phương án đúng&#10;C. Phương án 3&#10;D. Phương án 4&#10;Giải thích: ..."
+                    placeholder="Câu 1: [Kéo và thả] Kéo từ đúng vào chỗ trống:&#10;Nội dung: Trái Đất quay quanh [Mặt Trời] theo quỹ đạo hình [elip].&#10;Từ gây nhiễu: Mặt Trăng | hình vuông"
                     className="w-full p-4 text-sm font-mono leading-relaxed rounded-xl border border-[#D7DCE5] bg-[#F7F8FA] focus:bg-white focus:border-[#881367] focus:outline-none resize-y"
                   />
                   <div className="flex justify-end">
@@ -426,6 +692,176 @@ export function FileImportModal({
                     >
                       Tự động tách câu hỏi
                     </button>
+                  </div>
+                </div>
+              ) : (
+                /* ---------------- TAB 3: INTERACTIVE TEXT TEMPLATES (ALL 15 TYPES) ---------------- */
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E4E7EE] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#141824]">
+                        Thư viện mẫu văn bản tự động nhận diện (15 dạng câu hỏi)
+                      </h3>
+                      <p className="text-xs text-[#5A6275] mt-0.5">
+                        Chọn từng dạng bên trái để xem quy tắc viết chuẩn, sao chép hoặc ghép nhiều dạng vào cùng một tệp .txt / Word.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleParseAll15TemplatesNow}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Tách thử cả 15 dạng ngay
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
+                    {/* Left Type List */}
+                    <div className="rounded-xl border border-[#E4E7EE] bg-white p-3 space-y-3 max-h-[380px] overflow-y-auto">
+                      <div>
+                        <div className="px-2 pb-1.5 text-[11px] font-semibold text-[#5A6275]">
+                          Căn bản (8 dạng)
+                        </div>
+                        <div className="space-y-1">
+                          {(BASIC_QUESTION_TYPES as Array<Exclude<QuestionType, 'poll'>>).map(
+                            (type) => {
+                              const item = QUESTION_TEXT_TEMPLATES[type];
+                              const active = selectedTemplateType === type;
+                              return (
+                                <button
+                                  key={type}
+                                  type="button"
+                                  onClick={() => setSelectedTemplateType(type)}
+                                  className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#FDF5FA] text-[#881367] font-semibold border border-[#881367]/30'
+                                      : 'text-[#454D5E] hover:bg-[#F3F5F8] border border-transparent'
+                                  }`}
+                                >
+                                  <span className="truncate">{item.label}</span>
+                                  {item.isNew && (
+                                    <span className="text-[10px] font-semibold text-[#881367] shrink-0">
+                                      MỚI
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#ECEFF4]">
+                        <div className="px-2 pb-1.5 text-[11px] font-semibold text-[#5A6275]">
+                          Tương tác & cấp độ cao hơn (7 dạng)
+                        </div>
+                        <div className="space-y-1">
+                          {(
+                            INTERACTIVE_QUESTION_TYPES as Array<Exclude<QuestionType, 'poll'>>
+                          ).map((type) => {
+                            const item = QUESTION_TEXT_TEMPLATES[type];
+                            const active = selectedTemplateType === type;
+                            return (
+                              <button
+                                key={type}
+                                type="button"
+                                onClick={() => setSelectedTemplateType(type)}
+                                className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-emerald-50 text-emerald-900 font-semibold border border-emerald-500/40'
+                                    : 'text-[#454D5E] hover:bg-[#F3F5F8] border border-transparent'
+                                }`}
+                              >
+                                <span className="truncate">{item.label}</span>
+                                {item.isNew && (
+                                  <span className="text-[10px] font-semibold text-[#881367] shrink-0">
+                                    MỚI
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right Selected Template Detail */}
+                    {(() => {
+                      const activeItem = QUESTION_TEXT_TEMPLATES[selectedTemplateType];
+                      const isCopied = copiedTemplateType === selectedTemplateType;
+                      return (
+                        <div className="rounded-xl border border-[#E4E7EE] bg-white p-5 flex flex-col justify-between gap-4">
+                          <div className="space-y-3">
+                            <div>
+                              <div className="text-[11px] font-medium text-[#5A6275]">
+                                {activeItem.group === 'interactive'
+                                  ? 'Tương tác & cấp độ cao hơn'
+                                  : 'Căn bản'}
+                              </div>
+                              <h4 className="text-base font-bold text-[#141824] mt-0.5">
+                                {activeItem.label}
+                              </h4>
+                              <p className="text-xs text-[#454D5E] mt-1 leading-relaxed">
+                                <span className="font-semibold text-[#141824]">Quy tắc: </span>
+                                {activeItem.syntaxHint}
+                              </p>
+                            </div>
+
+                            <pre className="p-4 rounded-xl bg-[#141824] text-slate-100 text-xs font-mono leading-relaxed whitespace-pre-wrap overflow-x-auto">
+                              {activeItem.template}
+                            </pre>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#ECEFF4]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyTemplate(
+                                  activeItem.template,
+                                  selectedTemplateType
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {isCopied ? 'Đã sao chép mẫu' : 'Sao chép mẫu này'}
+                            </button>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleInsertTemplateToPaste(activeItem.template, true)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
+                              >
+                                Chèn vào ô dán
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parsed = parseQuestionsFromRawText(
+                                    activeItem.template,
+                                    `Mau_${activeItem.type}.txt`,
+                                    'TEXT'
+                                  );
+                                  applyParseResult(parsed);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#141824] text-white hover:bg-[#23293A] cursor-pointer whitespace-nowrap"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                Tách thử mẫu này
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -622,6 +1058,20 @@ export function FileImportModal({
                         className="w-full px-3 py-2 text-sm font-medium text-[#141824] rounded-lg border border-[#E4E7EE] bg-[#F7F8FA] focus:bg-white focus:border-[#881367] focus:outline-none resize-y"
                       />
 
+                      {q.type === 'interactive_video' && q.videoUrl && (
+                        <div className="p-3 rounded-lg bg-[#F7F8FA] border border-[#E4E7EE] text-xs text-[#454D5E] flex flex-wrap items-center justify-between gap-2">
+                          <span className="truncate">
+                            <span className="font-semibold text-[#141824]">Video: </span>
+                            {q.videoUrl}
+                          </span>
+                          {typeof q.videoTimestampSec === 'number' && q.videoTimestampSec > 0 && (
+                            <span className="font-mono text-[#881367] tabular-nums shrink-0">
+                              Bắt đầu: {q.videoTimestampSec}s
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       {q.type === 'fill_blank' ? (
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-[#5A6275] shrink-0 font-medium">
@@ -635,7 +1085,7 @@ export function FileImportModal({
                             className="flex-1 px-3 py-1.5 rounded-lg border border-[#D7DCE5] text-[#141824] focus:border-[#881367] focus:outline-none"
                           />
                         </div>
-                      ) : (
+                      ) : isOptionChoiceType(q.type) ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {q.options.map((opt, oIdx) => {
                             const theme = OPTION_THEMES[oIdx % OPTION_THEMES.length];
@@ -663,6 +1113,8 @@ export function FileImportModal({
                             );
                           })}
                         </div>
+                      ) : (
+                        <InteractiveDraftSummary question={q} />
                       )}
 
                       {q.explanation && (
