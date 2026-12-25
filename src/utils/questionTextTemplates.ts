@@ -91,18 +91,18 @@ Giải thích: Hydro có ký hiệu H, Cacbon là C và nguyên tử khối củ
     label: QUESTION_TYPE_META.passage.label,
     group: 'basic',
     syntaxHint:
-      'Ghi "Đoạn văn: ..." làm đề bài chung, rồi liệt kê nhiều câu hỏi liên quan bằng "Câu nhỏ 1:", "Câu nhỏ 2:", ...',
+      'Ghi "Đoạn văn: ..." làm đề bài chung, rồi liệt kê các câu hỏi bên dưới bằng "Câu 7.1:", "Câu 7.2:", ...',
     template: `Câu 7: [Đoạn văn] Đọc đoạn văn sau và trả lời các câu hỏi bên dưới:
 Đoạn văn: Năng lượng mặt trời là nguồn năng lượng tái tạo sạch, dồi dào và hầu như không phát thải khí nhà kính trong quá trình vận hành. Nhiều quốc gia đang đầu tư mạnh vào điện mặt trời áp mái để giảm phụ thuộc vào nhiên liệu hóa thạch.
-Câu nhỏ 1: Theo đoạn văn trên, năng lượng mặt trời có ưu điểm nổi bật nào?
+Câu 7.1: Theo đoạn văn trên, năng lượng mặt trời có ưu điểm nổi bật nào?
 A. Chỉ dùng được vào ban đêm
 *B. Sạch, tái tạo và ít phát thải khí nhà kính
 C. Gây ô nhiễm tiếng ồn lớn
 D. Không thể lắp đặt trên mái nhà
-Câu nhỏ 2: Năng lượng mặt trời là nguồn năng lượng không thể tái tạo.
+Câu 7.2: Năng lượng mặt trời là nguồn năng lượng không thể tái tạo.
 A. Đúng
 *B. Sai
-Câu nhỏ 3: Nhiều quốc gia đầu tư vào điện mặt trời áp mái để giảm phụ thuộc vào loại nhiên liệu nào?
+Câu 7.3: Nhiều quốc gia đầu tư vào điện mặt trời áp mái để giảm phụ thuộc vào loại nhiên liệu nào?
 Đáp án: nhiên liệu hóa thạch | hóa thạch
 Giải thích: Đoạn văn nêu rõ năng lượng mặt trời là nguồn tái tạo sạch và giúp giảm phụ thuộc vào nhiên liệu hóa thạch.`,
   },

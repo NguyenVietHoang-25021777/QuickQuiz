@@ -341,7 +341,7 @@ function splitIntoQuestionChunks(text: string): RawQuestionChunk[] {
     .map((l) => l.trim());
 
   const questionHeaderRegex =
-    /^(?:câu\s*hỏi|câu|bài|question|q)\s*(\d{1,3})\s*(?:[.:)\-–]|$)\s*(.*)$/i;
+    /^(?:câu\s*hỏi|câu|bài|question|q)\s*(\d{1,3})(?!\.\d)\s*(?:[.:)\-–]|$)\s*(.*)$/i;
   const numericHeaderRegex = /^(\d{1,3})\s*[.)]\s+(.+)$/;
 
   // First pass: check if explicit "Câu N" / "Question N" headers exist
@@ -979,7 +979,7 @@ function parseSingleQuestionChunk(
   // ---------------- INTERACTIVE TYPE 10: MULTI-QUESTION PASSAGE ----------------
   const passageDirectiveRegex = /^(?:đoạn\s*văn(?:\s*đọc\s*hiểu)?|bài\s*đọc|passage)\s*[:\-–]\s*(.*)$/i;
   const subQuestionHeaderRegex =
-    /^(?:câu\s*nhỏ|ý|hỏi|sub(?:\s*question)?)\s*(\d{1,2})\s*[.:)\-–]\s*(.+)$/i;
+    /^(?:(?:câu\s*hỏi|câu|q)\s*\d{1,3}\.\d{1,2}|(?:câu\s*nhỏ|ý|hỏi|sub(?:\s*question)?)\s*\d{1,2})\s*[.:)\-–]\s*(.+)$/i;
   const hasPassageDirective = bodyLines.some((l) => passageDirectiveRegex.test(l));
   const hasSubQuestionHeaders = bodyLines.some((l) => subQuestionHeaderRegex.test(l));
 
@@ -1003,7 +1003,7 @@ function parseSingleQuestionChunk(
       const sm = rawLine.match(subQuestionHeaderRegex);
       if (sm) {
         state = 'sub';
-        rawSubBlocks.push({ prompt: sm[2].trim(), lines: [] });
+        rawSubBlocks.push({ prompt: sm[1].trim(), lines: [] });
         continue;
       }
 

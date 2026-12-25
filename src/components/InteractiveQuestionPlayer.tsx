@@ -73,7 +73,7 @@ export function InteractiveQuestionPlayer({
   // Open ended
   const [openText, setOpenText] = useState('');
 
-  // Passage (multiple sub-questions)
+  // Passage (multiple sub-questions underneath shared reading passage)
   const [passageAnswers, setPassageAnswers] = useState<Record<string, PassageSubAnswer>>({});
 
   // Fill table
@@ -135,7 +135,7 @@ export function InteractiveQuestionPlayer({
     return deterministicShuffle(items, `${question.id}_cat`);
   }, [question.id, question.type, question.categories]);
 
-  // ---------------- 0. PASSAGE (1 reading passage + multiple sub-questions underneath) ----------------
+  // ---------------- 0. PASSAGE (1 reading passage + multiple questions underneath) ----------------
   if (question.type === 'passage') {
     const subs = getEffectivePassageSubQuestions(question);
 
@@ -192,7 +192,7 @@ export function InteractiveQuestionPlayer({
           </div>
         )}
 
-        {/* Multiple Sub-Questions Underneath */}
+        {/* All Questions Underneath */}
         <div className="space-y-4">
           {subs.map((sub, sIdx) => {
             const subAns = passageAnswers[sub.id];
@@ -213,7 +213,7 @@ export function InteractiveQuestionPlayer({
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="text-xs text-slate-400 tabular-nums">
-                      Câu nhỏ {sIdx + 1}/{subs.length} ·{' '}
+                      Câu {sIdx + 1}/{subs.length} ·{' '}
                       {sub.type === 'multi_select'
                         ? 'Chọn nhiều đáp án'
                         : sub.type === 'true_false'
@@ -255,7 +255,7 @@ export function InteractiveQuestionPlayer({
                       disabled={disabled}
                       value={subAns?.textAnswer ?? ''}
                       onChange={(e) => setSubText(sub.id, e.target.value)}
-                      placeholder="Nhập câu trả lời cho câu nhỏ này..."
+                      placeholder="Nhập câu trả lời cho câu này..."
                       className="w-full px-3.5 py-2.5 text-sm rounded-lg bg-[#111622] border border-white/20 text-white placeholder:text-slate-400 focus:border-[#E879C4] focus:outline-none disabled:opacity-75"
                     />
                     {disabled && !subIsCorrect && (
@@ -331,7 +331,7 @@ export function InteractiveQuestionPlayer({
         {!disabled && (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-xs text-slate-300 tabular-nums">
-              Đã trả lời {answeredCount}/{subs.length} câu hỏi nhỏ
+              Đã trả lời {answeredCount}/{subs.length} câu
             </span>
             <button
               type="button"

@@ -201,14 +201,14 @@ export function InteractiveQuestionEditor({
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#ECEFF4]">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-md bg-[#141824] text-white text-xs font-mono font-semibold tabular-nums">
-                      Câu nhỏ {sIdx + 1}
+                      Câu {sIdx + 1}
                     </span>
                     <select
                       value={sub.type}
                       onChange={(e) =>
                         handleChangeSubType(sub, e.target.value as PassageSubQuestionType)
                       }
-                      aria-label={`Loại câu nhỏ ${sIdx + 1}`}
+                      aria-label={`Loại câu ${sIdx + 1}`}
                       className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#D7DCE5] bg-[#F7F8FA] text-[#141824] focus:bg-white focus:border-[#881367] focus:outline-none"
                     >
                       {subTypeOptions.map((opt) => (
@@ -241,7 +241,7 @@ export function InteractiveQuestionEditor({
                     <button
                       type="button"
                       onClick={() => handleDuplicateSub(sIdx)}
-                      title="Nhân bản câu nhỏ"
+                      title="Nhân bản câu"
                       className="p-1.5 rounded-md text-[#5A6275] hover:bg-[#F3F5F8] cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
@@ -250,7 +250,7 @@ export function InteractiveQuestionEditor({
                       type="button"
                       disabled={subQuestions.length <= 1}
                       onClick={() => handleDeleteSub(sIdx)}
-                      title="Xóa câu nhỏ"
+                      title="Xóa câu"
                       className="p-1.5 rounded-md text-[#5A6275] hover:text-[#BE123C] hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -454,7 +454,7 @@ export function InteractiveQuestionEditor({
                   onChange={(e) =>
                     updateSub(sub.id, (prev) => ({ ...prev, explanation: e.target.value }))
                   }
-                  placeholder={`Giải thích riêng cho câu nhỏ ${sIdx + 1} (tùy chọn)...`}
+                  placeholder={`Giải thích riêng cho câu ${sIdx + 1} (tùy chọn)...`}
                   className="w-full px-3 py-2 text-xs text-[#454D5E] placeholder:text-[#98A0B2] bg-[#F7F8FA] rounded-lg border border-[#E4E7EE] focus:bg-white focus:border-[#881367] focus:outline-none"
                 />
               </div>

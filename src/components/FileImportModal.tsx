@@ -84,7 +84,7 @@ function InteractiveDraftSummary({ question }: { question: QuizQuestion }) {
                 >
                   <span className="text-[#141824] font-medium">
                     <span className="font-mono font-semibold text-[#881367] mr-1.5">
-                      Câu nhỏ {idx + 1}:
+                      Câu {idx + 1}:
                     </span>
                     {sub.prompt}
                   </span>

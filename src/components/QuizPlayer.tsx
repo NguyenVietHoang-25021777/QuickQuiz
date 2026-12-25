@@ -122,17 +122,37 @@ export function QuizPlayer({
   previousAttempts = [],
   onExit,
 }: QuizPlayerProps) {
+  const [runSeed, setRunSeed] = useState(0);
+
+  const shouldShuffleQuestions = session
+    ? session.shuffleQuestions
+    : Boolean(quiz.shuffleQuestions);
+  const shouldShuffleOptions = session
+    ? session.shuffleOptions
+    : Boolean(quiz.shuffleOptions);
+
   const orderedQuestions = useMemo<QuizQuestion[]>(() => {
-    const base = session?.shuffleQuestions
+    const base = shouldShuffleQuestions
       ? shuffleArray(quiz.questions)
       : [...quiz.questions];
-    if (!session?.shuffleOptions) return base;
-    return base.map((q) =>
-      isOptionChoiceType(q.type) && q.type !== 'true_false'
-        ? { ...q, options: shuffleArray(q.options) }
-        : q
-    );
-  }, [quiz, session?.shuffleOptions, session?.shuffleQuestions]);
+    if (!shouldShuffleOptions) return base;
+    return base.map((q) => {
+      if (isOptionChoiceType(q.type) && q.type !== 'true_false') {
+        return { ...q, options: shuffleArray(q.options) };
+      }
+      if (q.type === 'passage' && q.passageQuestions && q.passageQuestions.length > 0) {
+        return {
+          ...q,
+          passageQuestions: q.passageQuestions.map((sub) =>
+            sub.type === 'single_choice' || sub.type === 'multi_select'
+              ? { ...sub, options: shuffleArray(sub.options) }
+              : sub
+          ),
+        };
+      }
+      return q;
+    });
+  }, [quiz, shouldShuffleOptions, shouldShuffleQuestions, runSeed]);
 
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -165,7 +185,7 @@ export function QuizPlayer({
   const frozenProgressRatioRef = useRef<number | null>(null);
 
   const currentQuestion = orderedQuestions[currentIdx];
-  const showExplanation = session ? session.showExplanation : true;
+  const showExplanation = session ? session.showExplanation : (quiz.showExplanation ?? true);
 
   useEffect(() => {
     if (!hasCountedPlayRef.current) {
@@ -421,6 +441,7 @@ export function QuizPlayer({
   };
 
   const handleRestart = () => {
+    setRunSeed((s) => s + 1);
     setCurrentIdx(0);
     setSelectedIds([]);
     setTextAnswer('');

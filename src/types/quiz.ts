@@ -153,6 +153,9 @@ export interface Quiz {
   coverKey: CoverKey;
   customCoverUrl?: string;
   visibility: 'public' | 'private';
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  showExplanation?: boolean;
   creatorId: string;
   creatorName: string;
   questions: QuizQuestion[];

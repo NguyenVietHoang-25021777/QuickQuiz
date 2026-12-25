@@ -151,6 +151,9 @@ export default function App() {
       gradeLevel: 'THPT (Lớp 10-12)',
       coverKey: 'science',
       visibility: 'public',
+      shuffleQuestions: false,
+      shuffleOptions: true,
+      showExplanation: true,
       creatorId: profile.id,
       creatorName: profile.name,
       questions: [createEmptyQuestion('single_choice')],
@@ -175,6 +178,9 @@ export default function App() {
       gradeLevel: 'THPT (Lớp 10-12)',
       coverKey: coverKeyForSubject(payload.suggestedSubject),
       visibility: 'public',
+      shuffleQuestions: false,
+      shuffleOptions: true,
+      showExplanation: true,
       creatorId: profile.id,
       creatorName: profile.name,
       questions: payload.questions,
@@ -234,12 +240,7 @@ export default function App() {
     }
   };
 
-  const handleConfirmHost = async (options: {
-    mode: 'live' | 'homework';
-    shuffleQuestions: boolean;
-    shuffleOptions: boolean;
-    showExplanation: boolean;
-  }) => {
+  const handleConfirmHost = async (options: { mode: 'live' | 'homework' }) => {
     if (!hostModalQuiz) return;
     setCreatingSession(true);
     try {
@@ -247,7 +248,10 @@ export default function App() {
         quiz: hostModalQuiz,
         hostId: profile.id,
         hostName: profile.name,
-        ...options,
+        mode: options.mode,
+        shuffleQuestions: Boolean(hostModalQuiz.shuffleQuestions),
+        shuffleOptions: hostModalQuiz.shuffleOptions ?? true,
+        showExplanation: hostModalQuiz.showExplanation ?? true,
       });
       setHostModalQuiz(null);
       setWorkspace({ kind: 'host', session });

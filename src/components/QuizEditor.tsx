@@ -155,19 +155,19 @@ function getQuestionValidationError(q: QuizQuestion, index: number): string | nu
       for (let sIdx = 0; sIdx < subs.length; sIdx++) {
         const sub = subs[sIdx];
         if (!sub.prompt.trim()) {
-          return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} chưa nhập nội dung câu hỏi.`;
+          return `Bài ${index + 1} — Câu ${sIdx + 1} chưa nhập nội dung câu hỏi.`;
         }
         if (sub.type === 'fill_blank') {
           if (!sub.acceptedAnswers.some((a) => a.trim().length > 0)) {
-            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần ít nhất 1 đáp án điền chỗ trống.`;
+            return `Bài ${index + 1} — Câu ${sIdx + 1} cần ít nhất 1 đáp án điền chỗ trống.`;
           }
         } else {
           const filledSub = sub.options.filter((o) => o.text.trim().length > 0);
           if (filledSub.length < 2) {
-            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần ít nhất 2 phương án có nội dung.`;
+            return `Bài ${index + 1} — Câu ${sIdx + 1} cần ít nhất 2 phương án có nội dung.`;
           }
           if (!sub.options.some((o) => o.isCorrect && o.text.trim().length > 0)) {
-            return `Câu ${index + 1} — Câu nhỏ ${sIdx + 1} cần đánh dấu ít nhất 1 đáp án đúng.`;
+            return `Bài ${index + 1} — Câu ${sIdx + 1} cần đánh dấu ít nhất 1 đáp án đúng.`;
           }
         }
       }
@@ -637,6 +637,9 @@ export function QuizEditor({
         ...quiz,
         title: quiz.title.trim(),
         description: quiz.description.trim(),
+        shuffleQuestions: Boolean(quiz.shuffleQuestions),
+        shuffleOptions: quiz.shuffleOptions ?? true,
+        showExplanation: quiz.showExplanation ?? true,
         questions: quiz.questions.map((q) => ({
           ...q,
           prompt: q.prompt.trim(),
@@ -1564,6 +1567,65 @@ export function QuizEditor({
                     ? 'Hiển thị tại mục Khám phá để mọi người có thể vào chơi ngay.'
                     : 'Chỉ lưu trong Thư viện của bạn, không hiện ở Khám phá và có nút Mở phòng thi bằng mã 6 chữ số.'}
                 </p>
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-[#ECEFF4]">
+                <label className="block text-xs font-semibold text-[#454D5E]">
+                  Tùy chọn làm bài
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <div>
+                    <div className="text-sm font-medium text-[#141824]">Trộn thứ tự câu hỏi</div>
+                    <div className="text-xs text-[#5A6275]">
+                      Mỗi lượt chơi nhận thứ tự câu hỏi khác nhau.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(quiz.shuffleQuestions)}
+                    onChange={(e) =>
+                      setQuiz((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[#881367] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <div>
+                    <div className="text-sm font-medium text-[#141824]">Trộn thứ tự phương án</div>
+                    <div className="text-xs text-[#5A6275]">
+                      Đảo vị trí các đáp án A, B, C, D cho câu trắc nghiệm.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={quiz.shuffleOptions ?? true}
+                    onChange={(e) =>
+                      setQuiz((prev) => ({ ...prev, shuffleOptions: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[#881367] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <div>
+                    <div className="text-sm font-medium text-[#141824]">
+                      Hiển thị giải thích sau mỗi câu
+                    </div>
+                    <div className="text-xs text-[#5A6275]">
+                      Giúp người chơi hiểu ngay đáp án khi hoàn thành từng câu.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={quiz.showExplanation ?? true}
+                    onChange={(e) =>
+                      setQuiz((prev) => ({ ...prev, showExplanation: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[#881367] cursor-pointer"
+                  />
+                </label>
               </div>
 
               <div>
