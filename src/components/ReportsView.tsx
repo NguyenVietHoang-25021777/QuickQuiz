@@ -4,11 +4,15 @@ import {
   Eye,
   MessageSquare,
   Search,
+  TrendingDown,
+  TrendingUp,
+  Minus,
   X,
   XCircle,
   BarChart3,
 } from 'lucide-react';
 import type { QuizAttempt } from '../types/quiz';
+import { AccuracyTrendChart } from './AccuracyTrendChart';
 
 interface ReportsViewProps {
   attempts: QuizAttempt[];
@@ -31,33 +35,77 @@ function formatDateTime(ts: number): string {
 
 export function ReportsView({ attempts, loading }: ReportsViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedQuizFilter, setSelectedQuizFilter] = useState<string>('ALL');
   const [selectedAttempt, setSelectedAttempt] = useState<QuizAttempt | null>(null);
+
+  // Unique quizzes present in attempts so users can track accuracy progression per quiz
+  const quizOptions = useMemo(() => {
+    const map = new Map<string, { id: string; title: string; count: number }>();
+    for (const att of attempts) {
+      const key = att.quizId || att.quizTitle;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { id: key, title: att.quizTitle, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [attempts]);
+
+  // Compute chronological attempt index and delta vs previous attempt of the SAME quiz
+  const attemptProgressionMap = useMemo(() => {
+    const byQuiz = new Map<string, QuizAttempt[]>();
+    for (const att of attempts) {
+      const key = att.quizId || att.quizTitle;
+      const list = byQuiz.get(key) ?? [];
+      list.push(att);
+      byQuiz.set(key, list);
+    }
+    const meta = new Map<string, { attemptNumber: number; delta: number | null }>();
+    byQuiz.forEach((list) => {
+      const chronological = [...list].sort((a, b) => a.completedAt - b.completedAt);
+      chronological.forEach((att, idx) => {
+        const prev = idx > 0 ? chronological[idx - 1] : null;
+        meta.set(att.id, {
+          attemptNumber: idx + 1,
+          delta: prev ? att.accuracy - prev.accuracy : null,
+        });
+      });
+    });
+    return meta;
+  }, [attempts]);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return attempts;
-    return attempts.filter(
-      (a) =>
+    return attempts.filter((a) => {
+      const quizKey = a.quizId || a.quizTitle;
+      if (selectedQuizFilter !== 'ALL' && quizKey !== selectedQuizFilter) return false;
+      if (!q) return true;
+      return (
         a.quizTitle.toLowerCase().includes(q) ||
         a.playerName.toLowerCase().includes(q) ||
         (a.sessionCode && a.sessionCode.includes(q)) ||
         a.subject.toLowerCase().includes(q)
-    );
-  }, [attempts, searchTerm]);
+      );
+    });
+  }, [attempts, searchTerm, selectedQuizFilter]);
 
   const metrics = useMemo(() => {
-    if (attempts.length === 0) {
+    if (filtered.length === 0) {
       return { total: 0, avgAccuracy: 0, avgScore: 0, maxStreak: 0 };
     }
     const avgAccuracy = Math.round(
-      attempts.reduce((sum, a) => sum + a.accuracy, 0) / attempts.length
+      filtered.reduce((sum, a) => sum + a.accuracy, 0) / filtered.length
     );
     const avgScore = Math.round(
-      attempts.reduce((sum, a) => sum + a.score, 0) / attempts.length
+      filtered.reduce((sum, a) => sum + a.score, 0) / filtered.length
     );
-    const maxStreak = Math.max(...attempts.map((a) => a.bestStreak));
-    return { total: attempts.length, avgAccuracy, avgScore, maxStreak };
-  }, [attempts]);
+    const maxStreak = Math.max(...filtered.map((a) => a.bestStreak));
+    return { total: filtered.length, avgAccuracy, avgScore, maxStreak };
+  }, [filtered]);
+
+  const selectedQuizMeta = quizOptions.find((q) => q.id === selectedQuizFilter);
 
   return (
     <div className="space-y-8">
@@ -69,15 +117,32 @@ export function ReportsView({ attempts, loading }: ReportsViewProps) {
           </p>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-[#727B8E] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Tìm theo tên bài, người chơi, mã phòng..."
-            className="w-full pl-9 pr-3.5 py-2 text-sm rounded-lg border border-[#D7DCE5] bg-white focus:border-[#881367] focus:outline-none"
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+          {quizOptions.length > 0 && (
+            <select
+              value={selectedQuizFilter}
+              onChange={(e) => setSelectedQuizFilter(e.target.value)}
+              aria-label="Lọc theo bộ câu hỏi"
+              className="px-3 py-2 text-sm rounded-lg border border-[#D7DCE5] bg-white text-[#141824] focus:border-[#881367] focus:outline-none sm:max-w-[230px]"
+            >
+              <option value="ALL">Tất cả bộ câu hỏi ({attempts.length})</option>
+              {quizOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.title} ({opt.count} lần)
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-[#727B8E] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm tên bài, người chơi, mã phòng..."
+              className="w-full pl-9 pr-3.5 py-2 text-sm rounded-lg border border-[#D7DCE5] bg-white focus:border-[#881367] focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
@@ -109,6 +174,24 @@ export function ReportsView({ attempts, loading }: ReportsViewProps) {
         </div>
       </div>
 
+      {/* Accuracy Progress Chart */}
+      {!loading && (
+        <AccuracyTrendChart
+          attempts={filtered}
+          title={
+            selectedQuizMeta
+              ? `Biểu đồ tỷ lệ đúng · ${selectedQuizMeta.title}`
+              : 'Biểu đồ theo dõi tỷ lệ trả lời đúng qua từng lần làm'
+          }
+          subtitle={
+            selectedQuizMeta
+              ? `Theo dõi sự thay đổi độ chính xác qua ${filtered.length} lần làm bộ đề này`
+              : `Theo dõi ${Math.min(filtered.length, 20)} lần làm gần nhất · Chọn từng bộ câu hỏi phía trên để so sánh riêng`
+          }
+          onSelectAttempt={(att) => setSelectedAttempt(att)}
+        />
+      )}
+
       {/* Attempts Table */}
       <section className="bg-white rounded-xl border border-[#E4E7EE] overflow-hidden">
         {loading ? (
@@ -133,62 +216,86 @@ export function ReportsView({ attempts, loading }: ReportsViewProps) {
                   <th className="py-3.5 px-5">Người chơi</th>
                   <th className="py-3.5 px-5">Hình thức</th>
                   <th className="py-3.5 px-5 text-right">Độ chính xác</th>
+                  <th className="py-3.5 px-5 text-right">Thay đổi</th>
                   <th className="py-3.5 px-5 text-right">Điểm số</th>
                   <th className="py-3.5 px-5 text-right">Thời gian</th>
                   <th className="py-3.5 px-5 text-right">Chi tiết</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#ECEFF4] text-sm">
-                {filtered.map((att) => (
-                  <tr key={att.id} className="hover:bg-[#FAFBFD]">
-                    <td className="py-3.5 px-5">
-                      <div className="font-semibold text-[#141824] line-clamp-1">
-                        {att.quizTitle}
-                      </div>
-                      <div className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
-                        {att.subject} · {formatDateTime(att.completedAt)}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-5 font-medium text-[#141824] whitespace-nowrap">
-                      {att.playerName}
-                    </td>
-                    <td className="py-3.5 px-5 text-xs text-[#5A6275] whitespace-nowrap font-mono tabular-nums">
-                      {att.sessionCode ? `Phòng ${att.sessionCode}` : 'Tự luyện'}
-                    </td>
-                    <td className="py-3.5 px-5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
-                      <span
-                        className={
-                          att.accuracy >= 80
-                            ? 'text-emerald-700'
-                            : att.accuracy >= 50
-                              ? 'text-amber-700'
-                              : 'text-rose-700'
-                        }
-                      >
-                        {att.accuracy}%
-                      </span>
-                      <span className="text-[#727B8E] font-normal ml-1.5">
-                        ({att.correctCount}/{att.gradableQuestions})
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-5 text-right font-mono font-bold text-[#881367] tabular-nums whitespace-nowrap">
-                      {att.score.toLocaleString('vi-VN')}
-                    </td>
-                    <td className="py-3.5 px-5 text-right font-mono text-xs text-[#5A6275] tabular-nums whitespace-nowrap">
-                      {att.totalTimeSec}s
-                    </td>
-                    <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAttempt(att)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#E4E7EE] text-[#141824] hover:bg-[#F3F5F8] cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Xem
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filtered.map((att) => {
+                  const prog = attemptProgressionMap.get(att.id);
+                  return (
+                    <tr key={att.id} className="hover:bg-[#FAFBFD]">
+                      <td className="py-3.5 px-5">
+                        <div className="font-semibold text-[#141824] line-clamp-1">
+                          {att.quizTitle}
+                        </div>
+                        <div className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
+                          {prog ? `Lần ${prog.attemptNumber} · ` : ''}
+                          {att.subject} · {formatDateTime(att.completedAt)}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-5 font-medium text-[#141824] whitespace-nowrap">
+                        {att.playerName}
+                      </td>
+                      <td className="py-3.5 px-5 text-xs text-[#5A6275] whitespace-nowrap font-mono tabular-nums">
+                        {att.sessionCode ? `Phòng ${att.sessionCode}` : 'Tự luyện'}
+                      </td>
+                      <td className="py-3.5 px-5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
+                        <span
+                          className={
+                            att.accuracy >= 80
+                              ? 'text-emerald-700'
+                              : att.accuracy >= 50
+                                ? 'text-amber-700'
+                                : 'text-rose-700'
+                          }
+                        >
+                          {att.accuracy}%
+                        </span>
+                        <span className="text-[#727B8E] font-normal ml-1.5">
+                          ({att.correctCount}/{att.gradableQuestions})
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        {prog?.delta === null || prog?.delta === undefined ? (
+                          <span className="text-[#727B8E]">Lần đầu</span>
+                        ) : prog.delta > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-700">
+                            <TrendingUp className="w-3.5 h-3.5" />+{prog.delta}%
+                          </span>
+                        ) : prog.delta < 0 ? (
+                          <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
+                            <TrendingDown className="w-3.5 h-3.5" />
+                            {prog.delta}%
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 text-[#5A6275]">
+                            <Minus className="w-3.5 h-3.5" />
+                            0%
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-5 text-right font-mono font-bold text-[#881367] tabular-nums whitespace-nowrap">
+                        {att.score.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="py-3.5 px-5 text-right font-mono text-xs text-[#5A6275] tabular-nums whitespace-nowrap">
+                        {att.totalTimeSec}s
+                      </td>
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAttempt(att)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#E4E7EE] text-[#141824] hover:bg-[#F3F5F8] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Xem
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

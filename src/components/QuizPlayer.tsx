@@ -33,6 +33,7 @@ import {
   subscribeToParticipants,
   updateParticipantProgress,
 } from '../services/quizService';
+import { AccuracyTrendChart } from './AccuracyTrendChart';
 import { InteractiveQuestionPlayer } from './InteractiveQuestionPlayer';
 
 function formatCorrectAnswerText(q: QuizQuestion): string {
@@ -100,6 +101,7 @@ interface QuizPlayerProps {
   playerId: string;
   playerName: string;
   session?: GameSession | null;
+  previousAttempts?: QuizAttempt[];
   onExit: () => void;
 }
 
@@ -117,6 +119,7 @@ export function QuizPlayer({
   playerId,
   playerName,
   session,
+  previousAttempts = [],
   onExit,
 }: QuizPlayerProps) {
   const orderedQuestions = useMemo<QuizQuestion[]>(() => {
@@ -151,12 +154,15 @@ export function QuizPlayer({
   const [correctCount, setCorrectCount] = useState(0);
   const [answers, setAnswers] = useState<ParticipantAnswer[]>([]);
   const [finished, setFinished] = useState(false);
+  const [completedAttempt, setCompletedAttempt] = useState<QuizAttempt | null>(null);
   const [roomLeaderboard, setRoomLeaderboard] = useState<SessionParticipant[]>([]);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const startedAtRef = useRef<number>(Date.now());
   const questionStartRef = useRef<number>(Date.now());
   const hasCountedPlayRef = useRef(false);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const frozenProgressRatioRef = useRef<number | null>(null);
 
   const currentQuestion = orderedQuestions[currentIdx];
   const showExplanation = session ? session.showExplanation : true;
@@ -184,16 +190,47 @@ export function QuizPlayer({
   useEffect(() => {
     if (finished || !currentQuestion) return;
     setElapsedSec(0);
+    frozenProgressRatioRef.current = null;
     questionStartRef.current = Date.now();
+    if (progressBarRef.current) {
+      progressBarRef.current.style.transform = 'scaleX(1)';
+    }
   }, [currentIdx, finished, currentQuestion]);
 
-  // Continuous elapsed timer (never auto-skips when time runs out; time only scales points)
+  // Smooth 60fps continuous progress bar + crisp elapsed seconds ticker (never auto-skips)
   useEffect(() => {
-    if (finished || submittedState || !currentQuestion) return;
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - questionStartRef.current) / 1000));
-    }, 500);
-    return () => window.clearInterval(timer);
+    if (finished || !currentQuestion) return;
+    const limitMs = Math.max(1000, currentQuestion.timeLimit * 1000);
+
+    if (submittedState) {
+      if (progressBarRef.current && frozenProgressRatioRef.current !== null) {
+        progressBarRef.current.style.transform = `scaleX(${frozenProgressRatioRef.current})`;
+      }
+      return;
+    }
+
+    let rafId = 0;
+    const tickFrame = () => {
+      const elapsedMs = Math.max(0, Date.now() - questionStartRef.current);
+      const ratio = Math.max(0, Math.min(1, (limitMs - elapsedMs) / limitMs));
+      if (progressBarRef.current) {
+        progressBarRef.current.style.transform = `scaleX(${ratio})`;
+      }
+      if (ratio > 0) {
+        rafId = window.requestAnimationFrame(tickFrame);
+      }
+    };
+    rafId = window.requestAnimationFrame(tickFrame);
+
+    const secTimer = window.setInterval(() => {
+      const nextSec = Math.floor((Date.now() - questionStartRef.current) / 1000);
+      setElapsedSec((prev) => (prev === nextSec ? prev : nextSec));
+    }, 200);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(secTimer);
+    };
   }, [finished, submittedState, currentIdx, currentQuestion]);
 
   // Keyboard shortcuts (1-6 for options, Enter for submit/next)
@@ -236,7 +273,10 @@ export function QuizPlayer({
     responseSummary?: string
   ) => {
     if (!currentQuestion || submittedState) return;
-    const exactElapsedSec = Math.max(0, (Date.now() - questionStartRef.current) / 1000);
+    const exactElapsedMs = Math.max(0, Date.now() - questionStartRef.current);
+    const exactElapsedSec = exactElapsedMs / 1000;
+    const limitMs = Math.max(1000, currentQuestion.timeLimit * 1000);
+    frozenProgressRatioRef.current = Math.max(0, Math.min(1, (limitMs - exactElapsedMs) / limitMs));
     const recordedTimeSec = Math.max(1, Math.round(exactElapsedSec));
 
     const { isCorrect, isPoll } = evaluateInteractiveAnswer(currentQuestion, payload);
@@ -345,6 +385,7 @@ export function QuizPlayer({
       gradable.length > 0 ? Math.round((correctCount / gradable.length) * 100) : 100;
     const totalTimeSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
 
+    const completedAt = Date.now();
     const attemptPayload: Omit<QuizAttempt, 'id'> = {
       quizId: quiz.id,
       quizTitle: quiz.title,
@@ -361,11 +402,18 @@ export function QuizPlayer({
       bestStreak,
       totalTimeSec,
       answers,
-      completedAt: Date.now(),
+      completedAt,
     };
 
+    const localAttempt: QuizAttempt = {
+      ...attemptPayload,
+      id: `local_${completedAt}`,
+    };
+    setCompletedAttempt(localAttempt);
+
     try {
-      await saveAttempt(attemptPayload);
+      const saved = await saveAttempt(attemptPayload);
+      setCompletedAttempt(saved);
       setSavedNotice('Kết quả bài làm đã được lưu lại.');
     } catch {
       setSavedNotice('Đã hoàn thành bài làm (chưa thể đồng bộ kết quả lúc này).');
@@ -377,6 +425,7 @@ export function QuizPlayer({
     setSelectedIds([]);
     setTextAnswer('');
     setElapsedSec(0);
+    frozenProgressRatioRef.current = null;
     setSubmittedState(null);
     setScore(0);
     setStreak(0);
@@ -384,6 +433,7 @@ export function QuizPlayer({
     setCorrectCount(0);
     setAnswers([]);
     setFinished(false);
+    setCompletedAttempt(null);
     setSavedNotice(null);
     startedAtRef.current = Date.now();
     questionStartRef.current = Date.now();
@@ -410,6 +460,28 @@ export function QuizPlayer({
     const accuracy =
       gradableCount > 0 ? Math.round((correctCount / gradableCount) * 100) : 100;
     const totalTimeSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+
+    // Combine historical attempts of this quiz with the just-completed attempt (deduplicated)
+    const quizHistoryAttempts = (() => {
+      const priorOnly = previousAttempts.filter((a) => {
+        if (completedAttempt && a.id === completedAttempt.id) return false;
+        if (
+          completedAttempt &&
+          Math.abs(a.completedAt - completedAttempt.completedAt) < 2500 &&
+          a.score === completedAttempt.score
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return completedAttempt ? [...priorOnly, completedAttempt] : priorOnly;
+    })().sort((a, b) => a.completedAt - b.completedAt);
+
+    const prevSameQuizAttempt =
+      quizHistoryAttempts.length >= 2
+        ? quizHistoryAttempts[quizHistoryAttempts.length - 2]
+        : null;
+    const accuracyDelta = prevSameQuizAttempt ? accuracy - prevSameQuizAttempt.accuracy : null;
 
     return (
       <div className="min-h-screen bg-[#F7F8FA] text-[#141824] py-8 px-4 sm:px-6">
@@ -458,11 +530,27 @@ export function QuizPlayer({
               </div>
               <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
                 <div className="text-xs text-[#5A6275] mb-1">Độ chính xác</div>
-                <div className="text-2xl font-mono font-bold text-[#141824] tabular-nums">
-                  {accuracy}%
+                <div className="text-2xl font-mono font-bold text-[#141824] tabular-nums flex items-baseline gap-2">
+                  <span>{accuracy}%</span>
+                  {accuracyDelta !== null && (
+                    <span
+                      className={`text-xs font-semibold ${
+                        accuracyDelta > 0
+                          ? 'text-emerald-700'
+                          : accuracyDelta < 0
+                            ? 'text-rose-700'
+                            : 'text-[#5A6275]'
+                      }`}
+                    >
+                      {accuracyDelta > 0 ? `+${accuracyDelta}%` : `${accuracyDelta}%`}
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
                   {correctCount}/{gradableCount} câu đúng
+                  {quizHistoryAttempts.length > 1
+                    ? ` · Lần ${quizHistoryAttempts.length}`
+                    : ''}
                 </div>
               </div>
               <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
@@ -479,6 +567,20 @@ export function QuizPlayer({
               </div>
             </div>
           </div>
+
+          {/* Accuracy Progress Chart across attempts of this quiz */}
+          {quizHistoryAttempts.length > 0 && (
+            <AccuracyTrendChart
+              attempts={quizHistoryAttempts}
+              compact
+              title="Tiến độ phần trăm trả lời đúng của bộ đề này"
+              subtitle={
+                quizHistoryAttempts.length >= 2
+                  ? `So sánh qua ${quizHistoryAttempts.length} lần làm bài của "${quiz.title}"`
+                  : 'Lần làm đầu tiên đã được ghi nhận — làm lại để xem biểu đồ thay đổi độ chính xác'
+              }
+            />
+          )}
 
           {/* Live Room Leaderboard if playing in a session */}
           {session && roomLeaderboard.length > 0 && (
@@ -608,13 +710,6 @@ export function QuizPlayer({
   const timeLeft = Math.max(0, timeLimit - elapsedSec);
   const overtimeSec = Math.max(0, elapsedSec - timeLimit);
   const isOvertime = elapsedSec > timeLimit;
-  const progressPct = Math.round((timeLeft / timeLimit) * 100);
-  const liveScorePreview = calculateSpeedScore(
-    currentQuestion.points,
-    timeLimit,
-    elapsedSec,
-    streak + 1
-  );
 
   return (
     <div className="min-h-screen bg-[#111622] text-white flex flex-col">
@@ -665,17 +760,20 @@ export function QuizPlayer({
           </div>
         </div>
 
-        {/* Speed Benchmark Progress Bar */}
+        {/* Continuous 60fps Speed Benchmark Progress Bar */}
         <div
           className={`h-1.5 w-full overflow-hidden transition-colors ${
             isOvertime ? 'bg-amber-500/20' : 'bg-white/10'
           }`}
         >
           <div
-            className={`h-full transition-all duration-500 ease-linear ${
+            ref={progressBarRef}
+            className={`h-full w-full origin-left will-change-transform transition-colors duration-300 ${
               timeLeft <= 5 ? 'bg-amber-400' : 'bg-[#D946EF]'
             }`}
-            style={{ width: `${progressPct}%` }}
+            style={{
+              transform: `scaleX(${frozenProgressRatioRef.current ?? Math.max(0, Math.min(1, timeLeft / timeLimit))})`,
+            }}
           />
         </div>
       </header>
@@ -683,15 +781,8 @@ export function QuizPlayer({
       {/* Main Stage */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 flex flex-col justify-center gap-6">
         <div className="bg-[#1A2236] border border-white/10 rounded-xl p-6 sm:p-8 text-center">
-          <p className="text-xs text-slate-400 mb-3 tracking-wide tabular-nums">
+          <p className="text-xs text-slate-400 mb-3 tracking-wide">
             {QUESTION_TYPE_META[currentQuestion.type].label}
-            {!isNonGradableType(currentQuestion.type) && !submittedState
-              ? isOvertime
-                ? ` · Đã quá mốc ${timeLimit}s — vẫn có thể trả lời (~${liveScorePreview.speedPoints.toLocaleString('vi-VN')} điểm khi đúng)`
-                : ` · Trả lời ngay nhận ~${liveScorePreview.speedPoints.toLocaleString('vi-VN')}/${currentQuestion.points.toLocaleString('vi-VN')} điểm`
-              : !isNonGradableType(currentQuestion.type)
-                ? ` · Mốc ${timeLimit}s · Tối đa ${currentQuestion.points.toLocaleString('vi-VN')} điểm`
-                : ''}
           </p>
 
           {currentQuestion.imageUrl && (

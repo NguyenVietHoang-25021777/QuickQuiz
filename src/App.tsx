@@ -333,12 +333,14 @@ export default function App() {
   }
 
   if (workspace.kind === 'player') {
+    const priorAttemptsForQuiz = attempts.filter((a) => a.quizId === workspace.quiz.id);
     return (
       <QuizPlayer
         quiz={workspace.quiz}
         playerId={profile.id}
         playerName={workspace.playerName}
         session={workspace.session}
+        previousAttempts={priorAttemptsForQuiz}
         onExit={() => setWorkspace({ kind: 'tabs' })}
       />
     );
