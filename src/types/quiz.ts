@@ -150,7 +150,7 @@ export interface Quiz {
   description: string;
   subject: QuizSubject;
   gradeLevel: string;
-  coverKey: CoverKey;
+  coverKey?: CoverKey;
   customCoverUrl?: string;
   visibility: 'public' | 'private';
   shuffleQuestions?: boolean;

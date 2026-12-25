@@ -20,7 +20,6 @@ import {
   Layers,
 } from 'lucide-react';
 import {
-  COVER_ASSETS,
   GRADE_LEVELS,
   OPTION_THEMES,
   POINTS_OPTIONS,
@@ -31,13 +30,11 @@ import {
   getEffectivePassageSubQuestions,
   isNonGradableType,
   isOptionChoiceType,
-  type CoverKey,
   type QuestionType,
   type Quiz,
   type QuizQuestion,
   type QuizSubject,
 } from '../types/quiz';
-import { CoverImage } from './CoverImage';
 import { FileImportModal } from './FileImportModal';
 import { FirestoreSetupNotice } from './FirestoreSetupNotice';
 import { InteractiveQuestionEditor } from './InteractiveQuestionEditor';
@@ -1451,7 +1448,7 @@ export function QuizEditor({
                 </h2>
                 {settingsModalMode === 'confirm-save' && (
                   <p className="text-xs text-[#5A6275] mt-1">
-                    Chỉnh sửa lần cuối tên bộ đề, môn học, chế độ hiển thị và ảnh bìa rồi bấm xác nhận để lưu.
+                    Chỉnh sửa lần cuối tên bộ đề, môn học và chế độ hiển thị rồi bấm xác nhận để lưu.
                   </p>
                 )}
               </div>
@@ -1626,36 +1623,6 @@ export function QuizEditor({
                     className="w-4 h-4 accent-[#881367] cursor-pointer"
                   />
                 </label>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#454D5E] mb-2">
-                  Ảnh bìa chủ đề
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {(Object.keys(COVER_ASSETS) as CoverKey[]).map((key) => {
-                    const selected = quiz.coverKey === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() =>
-                          setQuiz((prev) => ({ ...prev, coverKey: key, customCoverUrl: '' }))
-                        }
-                        className={`rounded-lg overflow-hidden border-2 transition-all cursor-pointer text-left ${
-                          selected ? 'border-[#881367]' : 'border-transparent hover:border-[#C7CDD9]'
-                        }`}
-                      >
-                        <div className="aspect-[4/3] w-full overflow-hidden">
-                          <CoverImage coverKey={key} alt={COVER_ASSETS[key].label} />
-                        </div>
-                        <div className="px-2 py-1.5 text-[11px] font-medium text-[#141824] truncate bg-[#F7F8FA]">
-                          {COVER_ASSETS[key].label}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
             </div>
 

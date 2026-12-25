@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Play, Radio, Pencil, Copy, Trash2 } from 'lucide-react';
 import type { Quiz } from '../types/quiz';
-import { CoverImage } from './CoverImage';
 
 interface QuizCardProps {
   quiz: Quiz;
@@ -26,15 +25,6 @@ export function QuizCard({
 
   return (
     <article className="group bg-white rounded-xl border border-[#E4E7EE] overflow-hidden flex flex-col transition-all duration-150 hover:border-[#C7CDD9] hover:shadow-sm">
-      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#ECEFF4]">
-        <CoverImage
-          coverKey={quiz.coverKey}
-          customCoverUrl={quiz.customCoverUrl}
-          alt={quiz.title}
-          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-        />
-      </div>
-
       <div className="p-5 flex-1 flex flex-col">
         <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#5A6275] mb-2 tabular-nums">
           <span className="font-medium text-[#881367]">{quiz.subject}</span>

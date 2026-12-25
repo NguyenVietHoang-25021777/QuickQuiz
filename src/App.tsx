@@ -16,7 +16,6 @@ import {
 import {
   QUIZ_SUBJECTS,
   createEmptyQuestion,
-  type CoverKey,
   type GameSession,
   type Quiz,
   type QuizAttempt,
@@ -33,7 +32,6 @@ import {
   subscribeToQuizzes,
   type FirebaseServiceError,
 } from './services/quizService';
-import { CoverImage } from './components/CoverImage';
 import { FirestoreSetupNotice } from './components/FirestoreSetupNotice';
 import { QuizCard } from './components/QuizCard';
 import { QuizEditor } from './components/QuizEditor';
@@ -43,13 +41,6 @@ import { HostConfigModal } from './components/HostConfigModal';
 import { JoinRoomView } from './components/JoinRoomView';
 import { ReportsView } from './components/ReportsView';
 import { FileImportModal } from './components/FileImportModal';
-
-function coverKeyForSubject(subject: QuizSubject): CoverKey {
-  if (subject === 'Toán học' || subject === 'Tin học') return 'math';
-  if (subject === 'Lịch sử') return 'history';
-  if (subject === 'Ngữ văn' || subject === 'Tiếng Anh') return 'literature';
-  return 'science';
-}
 
 type MainTab = 'explore' | 'library' | 'join' | 'reports';
 type WorkspaceView =
@@ -149,7 +140,6 @@ export default function App() {
       description: '',
       subject: 'Khoa học chung',
       gradeLevel: 'THPT (Lớp 10-12)',
-      coverKey: 'science',
       visibility: 'public',
       shuffleQuestions: false,
       shuffleOptions: true,
@@ -176,7 +166,6 @@ export default function App() {
       description: `Tạo tự động từ tệp tải lên (${payload.questions.length} câu hỏi).`,
       subject: payload.suggestedSubject,
       gradeLevel: 'THPT (Lớp 10-12)',
-      coverKey: coverKeyForSubject(payload.suggestedSubject),
       visibility: 'public',
       shuffleQuestions: false,
       shuffleOptions: true,
@@ -540,55 +529,59 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Right Focal Media Card */}
-              <div className="bg-white rounded-xl border border-[#E4E7EE] overflow-hidden flex flex-col">
-                <div className="relative flex-1 min-h-[220px] overflow-hidden bg-[#141824]">
-                  <CoverImage
-                    coverKey={featuredQuiz?.coverKey ?? 'science'}
-                    customCoverUrl={featuredQuiz?.customCoverUrl}
-                    alt={featuredQuiz?.title ?? 'Minh họa kho câu hỏi QuickQuiz'}
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex flex-col justify-end p-6 text-white">
-                    <div className="text-xs text-slate-200 mb-1 tabular-nums">
-                      {featuredQuiz
-                        ? `Nổi bật · ${featuredQuiz.subject} · ${featuredQuiz.questions.length} câu hỏi`
-                        : 'Sẵn sàng sử dụng · 5 dạng câu hỏi tương tác'}
-                    </div>
-                    <h2 className="text-lg sm:text-xl font-bold leading-snug text-balance">
-                      {featuredQuiz
-                        ? featuredQuiz.title
-                        : 'Khởi tạo kho câu hỏi đầu tiên của bạn'}
-                    </h2>
-                    <div className="mt-4 flex items-center gap-2.5">
-                      {featuredQuiz ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWorkspace({
-                              kind: 'player',
-                              quiz: featuredQuiz,
-                              session: null,
-                              playerName: profile.name,
-                            })
-                          }
-                          className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          Chơi ngay
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={seeding}
-                          onClick={handleSeedStarters}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Database className="w-3.5 h-3.5" />
-                          {seeding ? 'Đang nạp mẫu...' : 'Nạp 4 bộ đề mẫu'}
-                        </button>
-                      )}
-                    </div>
+              {/* Right Focal Featured Card */}
+              <div className="bg-[#161C2C] text-white rounded-xl border border-[#232B3E] p-7 sm:p-8 flex flex-col justify-between gap-6">
+                <div className="space-y-3">
+                  <div className="text-xs font-medium text-slate-300 tabular-nums">
+                    {featuredQuiz
+                      ? `Nổi bật · ${featuredQuiz.subject} · ${featuredQuiz.questions.length} câu hỏi`
+                      : 'Sẵn sàng sử dụng · 13 dạng câu hỏi tương tác'}
                   </div>
+                  <h2 className="text-xl sm:text-2xl font-bold leading-snug text-balance">
+                    {featuredQuiz
+                      ? featuredQuiz.title
+                      : 'Khởi tạo kho câu hỏi đầu tiên của bạn'}
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed line-clamp-3">
+                    {featuredQuiz
+                      ? featuredQuiz.description ||
+                        `Bộ câu hỏi ${featuredQuiz.subject} dành cho ${featuredQuiz.gradeLevel}.`
+                      : 'Nạp sẵn 4 bộ đề mẫu hoặc tự tạo bộ câu hỏi mới để ôn tập và chia sẻ cùng lớp học.'}
+                  </p>
+                </div>
+
+                <div className="pt-4 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
+                  {featuredQuiz ? (
+                    <>
+                      <div className="text-xs text-slate-300 tabular-nums">
+                        {featuredQuiz.creatorName} · {featuredQuiz.playCount} lượt chơi
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWorkspace({
+                            kind: 'player',
+                            quiz: featuredQuiz,
+                            session: null,
+                            playerName: profile.name,
+                          })
+                        }
+                        className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        Chơi ngay
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={seeding}
+                      onClick={handleSeedStarters}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      {seeding ? 'Đang nạp mẫu...' : 'Nạp 4 bộ đề mẫu'}
+                    </button>
+                  )}
                 </div>
               </div>
             </section>
@@ -646,7 +639,6 @@ export default function App() {
                       key={n}
                       className="bg-white rounded-xl border border-[#E4E7EE] overflow-hidden"
                     >
-                      <div className="aspect-[4/3] bg-[#ECEFF4]" />
                       <div className="p-5 space-y-3">
                         <div className="h-3 w-1/2 bg-[#ECEFF4] rounded" />
                         <div className="h-5 w-4/5 bg-[#ECEFF4] rounded" />
