@@ -1,0 +1,902 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Flame,
+  RotateCcw,
+  Trophy,
+  X,
+  XCircle,
+  MessageSquare,
+  BookOpen,
+} from 'lucide-react';
+import {
+  OPTION_THEMES,
+  QUESTION_TYPE_META,
+  evaluateInteractiveAnswer,
+  extractYouTubeEmbedUrl,
+  isNonGradableType,
+  isOptionChoiceType,
+  type GameSession,
+  type InteractiveAnswerPayload,
+  type ParticipantAnswer,
+  type Quiz,
+  type QuizAttempt,
+  type QuizQuestion,
+  type SessionParticipant,
+} from '../types/quiz';
+import {
+  incrementQuizPlayCount,
+  saveAttempt,
+  subscribeToParticipants,
+  updateParticipantProgress,
+} from '../services/quizService';
+import { InteractiveQuestionPlayer } from './InteractiveQuestionPlayer';
+
+function formatCorrectAnswerText(q: QuizQuestion): string {
+  switch (q.type) {
+    case 'fill_blank':
+      return q.acceptedAnswers.join(' / ');
+    case 'fill_table': {
+      const blanks: string[] = [];
+      q.tableConfig?.rows.forEach((row) =>
+        row.forEach((cell) => {
+          if (cell.isBlank && cell.value.trim()) blanks.push(cell.value.trim());
+        })
+      );
+      return blanks.join(', ');
+    }
+    case 'drag_drop':
+    case 'dropdown':
+      return (q.blankSlots ?? []).map((s, idx) => `(${idx + 1}) ${s.correctAnswer}`).join(' · ');
+    case 'categorize':
+      return (q.categories ?? [])
+        .map((c) => `${c.name}: ${c.items.filter(Boolean).join(', ')}`)
+        .join(' | ');
+    case 'reorder':
+      return (q.reorderItems ?? []).map((item, idx) => `${idx + 1}. ${item.text}`).join(' → ');
+    case 'matching':
+      return (q.matchingPairs ?? []).map((p) => `${p.left} ↔ ${p.right}`).join(' · ');
+    case 'hot_text':
+      return (q.hotTextSegments ?? [])
+        .filter((s) => s.selectable && s.isCorrect)
+        .map((s) => s.text)
+        .join(', ');
+    case 'match_table': {
+      const cols = q.matchTableConfig?.columns ?? [];
+      return (q.matchTableConfig?.rows ?? [])
+        .map((r) => `${r.prompt} → ${cols[r.correctColIndex] ?? ''}`)
+        .join(' · ');
+    }
+    case 'open_ended':
+      return q.sampleAnswer?.trim() || 'Câu hỏi mở tự luận';
+    default:
+      return q.options
+        .filter((o) => o.isCorrect)
+        .map((o) => o.text)
+        .join(', ');
+  }
+}
+
+interface QuizPlayerProps {
+  quiz: Quiz;
+  playerId: string;
+  playerName: string;
+  session?: GameSession | null;
+  onExit: () => void;
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function QuizPlayer({
+  quiz,
+  playerId,
+  playerName,
+  session,
+  onExit,
+}: QuizPlayerProps) {
+  const orderedQuestions = useMemo<QuizQuestion[]>(() => {
+    const base = session?.shuffleQuestions
+      ? shuffleArray(quiz.questions)
+      : [...quiz.questions];
+    if (!session?.shuffleOptions) return base;
+    return base.map((q) =>
+      isOptionChoiceType(q.type) && q.type !== 'true_false'
+        ? { ...q, options: shuffleArray(q.options) }
+        : q
+    );
+  }, [quiz, session?.shuffleOptions, session?.shuffleQuestions]);
+
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [textAnswer, setTextAnswer] = useState('');
+  const [timeLeft, setTimeLeft] = useState(() => orderedQuestions[0]?.timeLimit ?? 30);
+  const [submittedState, setSubmittedState] = useState<{
+    isCorrect: boolean;
+    isPoll: boolean;
+    pointsEarned: number;
+    timedOut: boolean;
+  } | null>(null);
+
+  const [score, setScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [bestStreak, setBestStreak] = useState(0);
+  const [correctCount, setCorrectCount] = useState(0);
+  const [answers, setAnswers] = useState<ParticipantAnswer[]>([]);
+  const [finished, setFinished] = useState(false);
+  const [roomLeaderboard, setRoomLeaderboard] = useState<SessionParticipant[]>([]);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const startedAtRef = useRef<number>(Date.now());
+  const questionStartRef = useRef<number>(Date.now());
+  const hasCountedPlayRef = useRef(false);
+
+  const currentQuestion = orderedQuestions[currentIdx];
+  const showExplanation = session ? session.showExplanation : true;
+
+  useEffect(() => {
+    if (!hasCountedPlayRef.current) {
+      hasCountedPlayRef.current = true;
+      incrementQuizPlayCount(quiz.id);
+    }
+  }, [quiz.id]);
+
+  // Listen to live room leaderboard if in a session
+  useEffect(() => {
+    if (!session) return;
+    return subscribeToParticipants(
+      session.id,
+      (list) => setRoomLeaderboard(list),
+      () => {
+        // Ignore silent leaderboard sync issue during play
+      }
+    );
+  }, [session]);
+
+  // Reset timer when advancing question
+  useEffect(() => {
+    if (finished || !currentQuestion) return;
+    setTimeLeft(currentQuestion.timeLimit);
+    questionStartRef.current = Date.now();
+  }, [currentIdx, finished, currentQuestion]);
+
+  // Countdown tick
+  useEffect(() => {
+    if (finished || submittedState || !currentQuestion) return;
+    if (timeLeft <= 0) {
+      handleSubmitPayload(
+        { selectedOptionIds: selectedIds, textAnswer },
+        true,
+        '(Hết thời gian)'
+      );
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setTimeLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeLeft, finished, submittedState, currentIdx]);
+
+  // Keyboard shortcuts (1-6 for options, Enter for submit/next)
+  useEffect(() => {
+    if (finished || !currentQuestion) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+
+      if (submittedState) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          handleNextQuestion();
+        }
+        return;
+      }
+
+      if (isTyping) return;
+
+      if (
+        currentQuestion.type === 'single_choice' ||
+        currentQuestion.type === 'true_false' ||
+        currentQuestion.type === 'passage' ||
+        currentQuestion.type === 'interactive_video' ||
+        currentQuestion.type === 'poll'
+      ) {
+        const num = Number(e.key);
+        if (num >= 1 && num <= currentQuestion.options.length) {
+          const opt = currentQuestion.options[num - 1];
+          handleSubmitAnswer([opt.id], '', false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [submittedState, finished, currentQuestion, currentIdx]);
+
+  const handleSubmitPayload = async (
+    payload: InteractiveAnswerPayload,
+    timedOut: boolean,
+    responseSummary?: string
+  ) => {
+    if (!currentQuestion || submittedState) return;
+    const elapsedSec = Math.max(
+      1,
+      Math.min(
+        currentQuestion.timeLimit,
+        Math.round((Date.now() - questionStartRef.current) / 1000)
+      )
+    );
+
+    const { isCorrect, isPoll } = timedOut
+      ? { isCorrect: false, isPoll: isNonGradableType(currentQuestion.type) }
+      : evaluateInteractiveAnswer(currentQuestion, payload);
+
+    const nextStreak = isPoll ? streak : isCorrect ? streak + 1 : 0;
+    const nextBestStreak = Math.max(bestStreak, nextStreak);
+    const nextCorrect = isPoll ? correctCount : isCorrect ? correctCount + 1 : correctCount;
+
+    let pointsEarned = 0;
+    if (!isPoll && isCorrect) {
+      const timeRatio = Math.max(0, timeLeft / Math.max(1, currentQuestion.timeLimit));
+      const speedBonus = Math.round(currentQuestion.points * 0.25 * timeRatio);
+      const streakBonus = nextStreak >= 6 ? 300 : nextStreak >= 4 ? 200 : nextStreak >= 2 ? 100 : 0;
+      pointsEarned = currentQuestion.points + speedBonus + streakBonus;
+    }
+
+    const nextScore = score + pointsEarned;
+    const chosenIds = payload.selectedOptionIds ?? [];
+    const chosenText = payload.textAnswer?.trim() ?? '';
+
+    const record: ParticipantAnswer = {
+      questionId: currentQuestion.id,
+      questionPrompt: currentQuestion.prompt,
+      questionType: currentQuestion.type,
+      selectedOptionIds: chosenIds,
+      textAnswer:
+        currentQuestion.type === 'fill_blank' || currentQuestion.type === 'open_ended'
+          ? chosenText
+          : undefined,
+      responseSummary: responseSummary || (chosenText ? chosenText : undefined),
+      isCorrect,
+      isPoll,
+      pointsEarned,
+      timeSpentSec: elapsedSec,
+    };
+
+    const nextAnswers = [...answers, record];
+
+    setSelectedIds(chosenIds);
+    setScore(nextScore);
+    setStreak(nextStreak);
+    setBestStreak(nextBestStreak);
+    setCorrectCount(nextCorrect);
+    setAnswers(nextAnswers);
+    setSubmittedState({ isCorrect, isPoll, pointsEarned, timedOut });
+
+    if (session) {
+      const isLast = currentIdx + 1 >= orderedQuestions.length;
+      try {
+        await updateParticipantProgress(session.id, {
+          id: playerId,
+          name: playerName,
+          score: nextScore,
+          correctCount: nextCorrect,
+          totalAnswered: nextAnswers.length,
+          totalQuestions: orderedQuestions.length,
+          streak: nextStreak,
+          bestStreak: nextBestStreak,
+          status: isLast ? 'finished' : 'playing',
+          answers: nextAnswers,
+          joinedAt: startedAtRef.current,
+          finishedAt: isLast ? Date.now() : undefined,
+        });
+      } catch {
+        // Keep playing locally even if transient network drop occurs
+      }
+    }
+  };
+
+  const handleSubmitAnswer = async (
+    chosenIds: string[],
+    chosenText: string,
+    timedOut: boolean
+  ) => {
+    await handleSubmitPayload(
+      { selectedOptionIds: chosenIds, textAnswer: chosenText },
+      timedOut
+    );
+  };
+
+  const handleNextQuestion = async () => {
+    if (currentIdx + 1 < orderedQuestions.length) {
+      setCurrentIdx((i) => i + 1);
+      setSelectedIds([]);
+      setTextAnswer('');
+      setSubmittedState(null);
+      return;
+    }
+
+    setFinished(true);
+
+    const gradable = orderedQuestions.filter((q) => !isNonGradableType(q.type));
+    const maxScore = gradable.reduce((acc, q) => acc + Math.round(q.points * 1.25), 0);
+    const accuracy =
+      gradable.length > 0 ? Math.round((correctCount / gradable.length) * 100) : 100;
+    const totalTimeSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+
+    const attemptPayload: Omit<QuizAttempt, 'id'> = {
+      quizId: quiz.id,
+      quizTitle: quiz.title,
+      subject: quiz.subject,
+      sessionCode: session?.id,
+      playerId,
+      playerName,
+      score,
+      maxScore,
+      correctCount,
+      gradableQuestions: gradable.length,
+      totalQuestions: orderedQuestions.length,
+      accuracy,
+      bestStreak,
+      totalTimeSec,
+      answers,
+      completedAt: Date.now(),
+    };
+
+    try {
+      await saveAttempt(attemptPayload);
+      setSavedNotice('Kết quả bài làm đã được lưu lại.');
+    } catch {
+      setSavedNotice('Đã hoàn thành bài làm (chưa thể đồng bộ kết quả lúc này).');
+    }
+  };
+
+  const handleRestart = () => {
+    setCurrentIdx(0);
+    setSelectedIds([]);
+    setTextAnswer('');
+    setSubmittedState(null);
+    setScore(0);
+    setStreak(0);
+    setBestStreak(0);
+    setCorrectCount(0);
+    setAnswers([]);
+    setFinished(false);
+    setSavedNotice(null);
+    startedAtRef.current = Date.now();
+  };
+
+  if (!currentQuestion && !finished) {
+    return (
+      <div className="min-h-screen bg-[#111622] text-white flex flex-col items-center justify-center p-6">
+        <p className="text-sm text-slate-300 mb-4">Bộ câu hỏi này chưa có câu hỏi nào.</p>
+        <button
+          type="button"
+          onClick={onExit}
+          className="px-4 py-2 text-xs font-semibold rounded-lg bg-white text-[#141824] cursor-pointer"
+        >
+          Quay lại
+        </button>
+      </div>
+    );
+  }
+
+  // ---------------- SUMMARY SCREEN ----------------
+  if (finished) {
+    const gradableCount = orderedQuestions.filter((q) => !isNonGradableType(q.type)).length;
+    const accuracy =
+      gradableCount > 0 ? Math.round((correctCount / gradableCount) * 100) : 100;
+    const totalTimeSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] text-[#141824] py-8 px-4 sm:px-6">
+        <div className="max-w-4xl mx-auto space-y-6">
+          <div className="bg-white rounded-xl border border-[#E4E7EE] p-6 sm:p-8">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-6 border-b border-[#ECEFF4]">
+              <div>
+                <p className="text-xs text-[#5A6275] mb-1">
+                  Hoàn thành bài trắc nghiệm · {quiz.subject}
+                  {session ? ` · Phòng ${session.id}` : ''}
+                </p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-[#141824] text-balance">
+                  {quiz.title}
+                </h1>
+                {savedNotice && <p className="text-xs text-[#5A6275] mt-2">{savedNotice}</p>}
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                {!session && (
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg border border-[#D7DCE5] bg-white text-[#141824] hover:bg-[#F3F5F8] cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Làm lại
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#700F55] cursor-pointer whitespace-nowrap"
+                >
+                  Về trang chính
+                </button>
+              </div>
+            </div>
+
+            {/* 4-column KPI strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-6">
+              <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
+                <div className="text-xs text-[#5A6275] mb-1">Tổng điểm</div>
+                <div className="text-2xl font-mono font-bold text-[#881367] tabular-nums">
+                  {score.toLocaleString('vi-VN')}
+                </div>
+              </div>
+              <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
+                <div className="text-xs text-[#5A6275] mb-1">Độ chính xác</div>
+                <div className="text-2xl font-mono font-bold text-[#141824] tabular-nums">
+                  {accuracy}%
+                </div>
+                <div className="text-xs text-[#5A6275] mt-0.5 tabular-nums">
+                  {correctCount}/{gradableCount} câu đúng
+                </div>
+              </div>
+              <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
+                <div className="text-xs text-[#5A6275] mb-1">Chuỗi đúng dài nhất</div>
+                <div className="text-2xl font-mono font-bold text-[#141824] tabular-nums">
+                  {bestStreak}
+                </div>
+              </div>
+              <div className="p-4 rounded-lg bg-[#F7F8FA] border border-[#ECEFF4]">
+                <div className="text-xs text-[#5A6275] mb-1">Thời gian hoàn thành</div>
+                <div className="text-2xl font-mono font-bold text-[#141824] tabular-nums">
+                  {totalTimeSec}s
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Room Leaderboard if playing in a session */}
+          {session && roomLeaderboard.length > 0 && (
+            <div className="bg-white rounded-xl border border-[#E4E7EE] p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-base font-bold text-[#141824] flex items-center gap-2">
+                  <Trophy className="w-4 h-4 text-[#881367]" />
+                  Bảng xếp hạng phòng {session.id}
+                </h2>
+                <span className="text-xs text-[#5A6275] tabular-nums">
+                  {roomLeaderboard.length} người tham gia
+                </span>
+              </div>
+              <div className="divide-y divide-[#ECEFF4]">
+                {roomLeaderboard.map((p, index) => (
+                  <div
+                    key={p.id}
+                    className={`py-3 px-3 flex items-center justify-between gap-4 text-sm rounded-lg ${
+                      p.id === playerId ? 'bg-[#FDF5FA] font-semibold' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-7 text-xs font-mono font-semibold text-[#5A6275] tabular-nums">
+                        #{index + 1}
+                      </span>
+                      <span className="truncate text-[#141824]">
+                        {p.name}
+                        {p.id === playerId ? ' (Bạn)' : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-6 shrink-0 text-xs font-mono tabular-nums">
+                      <span className="text-[#5A6275]">
+                        {p.correctCount}/{p.totalQuestions} đúng
+                      </span>
+                      <span className="font-bold text-[#881367] text-sm">
+                        {p.score.toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Question-by-question review */}
+          <div className="bg-white rounded-xl border border-[#E4E7EE] p-6">
+            <h2 className="text-base font-bold text-[#141824] mb-4">Chi tiết từng câu hỏi</h2>
+            <div className="divide-y divide-[#ECEFF4]">
+              {orderedQuestions.map((q, idx) => {
+                const ans = answers[idx];
+                const correctTexts = formatCorrectAnswerText(q);
+                const userTexts = isOptionChoiceType(q.type)
+                  ? q.options
+                      .filter((o) => ans?.selectedOptionIds.includes(o.id))
+                      .map((o) => o.text)
+                      .join(', ') || '(Hết giờ)'
+                  : ans?.responseSummary || ans?.textAnswer || '(Bỏ trống)';
+
+                return (
+                  <div key={q.id} className="py-4 first:pt-0 last:pb-0">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1.5 flex-1">
+                        <div className="text-xs text-[#5A6275] tabular-nums">
+                          Câu {idx + 1} · {QUESTION_TYPE_META[q.type].shortLabel} ·{' '}
+                          {ans?.timeSpentSec ?? 0}s
+                        </div>
+                        <p className="text-sm font-semibold text-[#141824]">{q.prompt}</p>
+                        <div className="text-xs text-[#454D5E] space-y-1 pt-1">
+                          <div>
+                            <span className="text-[#5A6275]">Câu trả lời của bạn: </span>
+                            <span className="font-medium text-[#141824]">{userTexts}</span>
+                          </div>
+                          {!isNonGradableType(q.type) && !ans?.isCorrect && correctTexts && (
+                            <div>
+                              <span className="text-[#5A6275]">Đáp án đúng: </span>
+                              <span className="font-semibold text-emerald-700">{correctTexts}</span>
+                            </div>
+                          )}
+                          {q.type === 'open_ended' && q.sampleAnswer?.trim() && (
+                            <div>
+                              <span className="text-[#5A6275]">Đáp án tham khảo: </span>
+                              <span className="font-medium text-[#141824]">{q.sampleAnswer}</span>
+                            </div>
+                          )}
+                          {showExplanation && q.explanation && (
+                            <p className="text-[#5A6275] pt-1">Giải thích: {q.explanation}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        {ans?.isPoll ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#454D5E]">
+                            <MessageSquare className="w-4 h-4" />
+                            {q.type === 'open_ended' ? 'Tự luận' : 'Khảo sát'}
+                          </span>
+                        ) : ans?.isCorrect ? (
+                          <div className="inline-flex flex-col items-end">
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="w-4 h-4" />
+                              Chính xác
+                            </span>
+                            <span className="text-xs font-mono text-[#5A6275] tabular-nums mt-0.5">
+                              +{ans.pointsEarned} điểm
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700">
+                            <XCircle className="w-4 h-4" />
+                            Chưa đúng
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- ACTIVE QUESTION STAGE ----------------
+  const progressPct = Math.round((timeLeft / Math.max(1, currentQuestion.timeLimit)) * 100);
+
+  return (
+    <div className="min-h-screen bg-[#111622] text-white flex flex-col">
+      {/* Top Play HUD */}
+      <header className="border-b border-white/10 bg-[#161C2C]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onExit}
+              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              aria-label="Thoát chế độ chơi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="text-xs sm:text-sm font-medium text-slate-200 truncate tracking-wide">
+              <span className="font-mono font-semibold text-white tabular-nums">
+                {currentIdx + 1}/{orderedQuestions.length}
+              </span>
+              <span className="mx-2 text-slate-500" aria-hidden="true">
+                ·
+              </span>
+              <span className="truncate">{quiz.title}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-5 shrink-0 font-mono text-xs sm:text-sm tabular-nums">
+            <div className="flex items-center gap-1.5 text-amber-300">
+              <Flame className="w-4 h-4" />
+              <span>Chuỗi {streak}</span>
+            </div>
+            <div className="flex items-center gap-1.5 text-white font-semibold">
+              <Trophy className="w-4 h-4 text-[#E879C4]" />
+              <span>{score.toLocaleString('vi-VN')}</span>
+            </div>
+            <div
+              className={`flex items-center gap-1.5 font-semibold ${
+                timeLeft <= 5 && !submittedState ? 'text-rose-400' : 'text-slate-200'
+              }`}
+            >
+              <Clock className="w-4 h-4" />
+              <span>{timeLeft}s</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Countdown Progress Bar */}
+        <div className="h-1.5 w-full bg-white/10 overflow-hidden">
+          <div
+            className={`h-full transition-all duration-1000 ease-linear ${
+              timeLeft <= 5 ? 'bg-rose-500' : 'bg-[#D946EF]'
+            }`}
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </header>
+
+      {/* Main Stage */}
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 flex flex-col justify-center gap-6">
+        <div className="bg-[#1A2236] border border-white/10 rounded-xl p-6 sm:p-8 text-center">
+          <p className="text-xs text-slate-400 mb-3 tracking-wide">
+            {QUESTION_TYPE_META[currentQuestion.type].label}
+            {!isNonGradableType(currentQuestion.type)
+              ? ` · ${currentQuestion.points} điểm chuẩn`
+              : ''}
+          </p>
+
+          {currentQuestion.imageUrl && (
+            <div className="mb-5 flex justify-center">
+              <img
+                src={currentQuestion.imageUrl}
+                alt="Minh họa câu hỏi"
+                referrerPolicy="no-referrer"
+                className="max-h-56 rounded-lg object-contain border border-white/10"
+              />
+            </div>
+          )}
+
+          <h2 className="text-xl sm:text-2xl font-display font-semibold text-white leading-snug text-balance">
+            {currentQuestion.prompt}
+          </h2>
+        </div>
+
+        {/* Reading Passage Panel */}
+        {currentQuestion.type === 'passage' && currentQuestion.passageText && (
+          <div className="bg-[#161D2F] border border-white/12 rounded-xl p-5 sm:p-6 space-y-2 text-left">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+              <BookOpen className="w-4 h-4 text-[#E879C4]" />
+              Đoạn văn đọc hiểu
+            </div>
+            <div className="max-h-56 overflow-y-auto text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-line pr-1">
+              {currentQuestion.passageText}
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Video Panel */}
+        {currentQuestion.type === 'interactive_video' && currentQuestion.videoUrl && (() => {
+          const ytEmbed = extractYouTubeEmbedUrl(
+            currentQuestion.videoUrl,
+            currentQuestion.videoTimestampSec
+          );
+          return (
+            <div className="bg-[#161D2F] border border-white/12 rounded-xl overflow-hidden">
+              {ytEmbed ? (
+                <div className="aspect-video w-full bg-black">
+                  <iframe
+                    src={ytEmbed}
+                    title="Video tương tác"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    className="w-full h-full border-0"
+                  />
+                </div>
+              ) : (
+                <video
+                  src={currentQuestion.videoUrl}
+                  controls
+                  className="w-full max-h-80 bg-black"
+                />
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Answer Area */}
+        {currentQuestion.type === 'fill_blank' ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!submittedState && textAnswer.trim()) {
+                handleSubmitAnswer([], textAnswer, false);
+              }
+            }}
+            className="bg-[#1A2236] border border-white/10 rounded-xl p-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+          >
+            <input
+              type="text"
+              autoFocus
+              disabled={Boolean(submittedState)}
+              value={textAnswer}
+              onChange={(e) => setTextAnswer(e.target.value)}
+              placeholder="Nhập câu trả lời của bạn..."
+              className="flex-1 px-4 py-3.5 text-base rounded-lg bg-[#111622] border border-white/20 text-white placeholder:text-slate-400 focus:border-[#E879C4] focus:outline-none disabled:opacity-70"
+            />
+            {!submittedState && (
+              <button
+                type="submit"
+                disabled={!textAnswer.trim()}
+                className="px-6 py-3.5 text-sm font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#A11A7B] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Gửi đáp án
+              </button>
+            )}
+          </form>
+        ) : isOptionChoiceType(currentQuestion.type) ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {currentQuestion.options.map((opt, idx) => {
+                const theme = OPTION_THEMES[idx % OPTION_THEMES.length];
+                const isSelected = selectedIds.includes(opt.id);
+
+                let cardStyle = `${theme.bg} ${theme.hover} border-white/15 text-white`;
+                if (submittedState) {
+                  if (currentQuestion.type === 'poll') {
+                    cardStyle = isSelected
+                      ? `${theme.bg} border-white text-white ring-2 ring-white`
+                      : 'bg-[#1A2236] border-white/10 text-slate-400 opacity-60';
+                  } else if (opt.isCorrect) {
+                    cardStyle = 'bg-emerald-700 border-emerald-400 text-white ring-2 ring-emerald-400';
+                  } else if (isSelected && !opt.isCorrect) {
+                    cardStyle = 'bg-rose-800 border-rose-400 text-white';
+                  } else {
+                    cardStyle = 'bg-[#1A2236] border-white/10 text-slate-400 opacity-50';
+                  }
+                } else if (currentQuestion.type === 'multi_select' && isSelected) {
+                  cardStyle = `${theme.bg} border-white text-white ring-2 ring-white`;
+                }
+
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={Boolean(submittedState)}
+                    onClick={() => {
+                      if (currentQuestion.type === 'multi_select') {
+                        setSelectedIds((prev) =>
+                          prev.includes(opt.id)
+                            ? prev.filter((id) => id !== opt.id)
+                            : [...prev, opt.id]
+                        );
+                      } else {
+                        handleSubmitAnswer([opt.id], '', false);
+                      }
+                    }}
+                    className={`min-h-[84px] rounded-xl border p-4 text-left flex items-center gap-3.5 transition-all duration-150 cursor-pointer disabled:cursor-default ${cardStyle}`}
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-black/25 font-mono text-sm font-semibold flex items-center justify-center shrink-0">
+                      {theme.key}
+                    </span>
+                    <span className="text-base font-medium leading-snug flex-1">{opt.text}</span>
+                    {submittedState && currentQuestion.type !== 'poll' && opt.isCorrect && (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-200 shrink-0" />
+                    )}
+                    {submittedState &&
+                      currentQuestion.type !== 'poll' &&
+                      isSelected &&
+                      !opt.isCorrect && <XCircle className="w-5 h-5 text-rose-200 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {currentQuestion.type === 'multi_select' && !submittedState && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => handleSubmitAnswer(selectedIds, '', false)}
+                  className="px-6 py-3 text-sm font-semibold rounded-lg bg-[#881367] text-white hover:bg-[#A11A7B] disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  Xác nhận {selectedIds.length} phương án đã chọn
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <InteractiveQuestionPlayer
+            key={currentQuestion.id}
+            question={currentQuestion}
+            disabled={Boolean(submittedState)}
+            onSubmit={(payload, summaryText) => handleSubmitPayload(payload, false, summaryText)}
+          />
+        )}
+
+        {/* Immediate Feedback Bar */}
+        {submittedState && (
+          <div
+            className={`rounded-xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              submittedState.isPoll
+                ? 'bg-[#1A2236] border-white/20 text-white'
+                : submittedState.isCorrect
+                  ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-50'
+                  : 'bg-rose-950/90 border-rose-500/60 text-rose-50'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                {submittedState.isPoll ? (
+                  <>
+                    <MessageSquare className="w-4 h-4 text-slate-300" />
+                    <span>
+                      {currentQuestion.type === 'open_ended'
+                        ? 'Đã ghi nhận câu trả lời tự luận của bạn'
+                        : 'Đã ghi nhận lựa chọn khảo sát của bạn'}
+                    </span>
+                  </>
+                ) : submittedState.isCorrect ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span className="tabular-nums">
+                      Chính xác · +{submittedState.pointsEarned.toLocaleString('vi-VN')} điểm
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-4 h-4 text-rose-400" />
+                    <span>
+                      {submittedState.timedOut ? 'Hết thời gian trả lời' : 'Chưa chính xác'}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {currentQuestion.type === 'open_ended' && currentQuestion.sampleAnswer?.trim() && (
+                <p className="text-xs text-slate-200/90 leading-relaxed max-w-2xl">
+                  Đáp án tham khảo: {currentQuestion.sampleAnswer}
+                </p>
+              )}
+
+              {!submittedState.isPoll &&
+                !submittedState.isCorrect &&
+                !isOptionChoiceType(currentQuestion.type) && (
+                  <p className="text-xs text-rose-200 leading-relaxed max-w-2xl">
+                    Đáp án đúng: {formatCorrectAnswerText(currentQuestion)}
+                  </p>
+                )}
+
+              {showExplanation && currentQuestion.explanation && (
+                <p className="text-xs text-slate-200/90 leading-relaxed max-w-2xl">
+                  {currentQuestion.explanation}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleNextQuestion}
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-sm font-semibold rounded-lg bg-white text-[#141824] hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {currentIdx + 1 < orderedQuestions.length ? 'Câu tiếp theo' : 'Xem kết quả'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

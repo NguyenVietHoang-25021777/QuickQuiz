@@ -1,0 +1,6 @@
+{
+  "name": "QuizWay — Nền tảng tạo câu hỏi trắc nghiệm tương tác",
+  "description": "Tạo bộ câu hỏi trắc nghiệm phong cách Wayground, tổ chức phòng thi trực tiếp với mã tham gia và đồng bộ kết quả thời gian thực qua Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
